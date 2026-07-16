@@ -1,22 +1,16 @@
 import {
     type ActionRowBuilder,
-    ApplicationIntegrationType,
     type ButtonBuilder,
-    type ChatInputCommandInteraction,
     ContainerBuilder,
     type Guild,
-    InteractionContextType,
-    MessageFlags,
     SeparatorSpacingSize,
-    SlashCommandBuilder,
 } from 'discord.js';
 import { EMBED_COLORS } from '@/config/constants.ts';
 import { t } from '@/i18n/translator.ts';
 import { buildLeaderboardRow, LEADERBOARD_PAGE_SIZE } from '@/interactions/leaderboard-buttons.ts';
 import type { LeaderboardPeriod } from '@/types/db.ts';
-import type { AppContext, Command } from '@/types/discord.ts';
+import type { AppContext } from '@/types/discord.ts';
 import { fetchMembersBatch } from '@/utils/discord-members.ts';
-import { logError, logInfo } from '@/utils/logger.ts';
 
 const PERIOD_LABEL: Record<LeaderboardPeriod, string> = {
     all: 'All time',
@@ -98,55 +92,4 @@ export async function renderLeaderboardPage(
     }
     const row = buildLeaderboardRow(page, hasMore, period);
     return { components: [container, row], rowsOnPage: pageRows.length };
-}
-
-export function buildLeaderboardCommand(ctx: AppContext): Command {
-    return {
-        data: new SlashCommandBuilder()
-            .setName('leaderboard')
-            .setDescription('Top inviters in this server (validated joins).')
-            .setContexts(InteractionContextType.Guild)
-            .setIntegrationTypes(ApplicationIntegrationType.GuildInstall)
-            .addStringOption((o) =>
-                o
-                    .setName('period')
-                    .setDescription('Time window for counting validated invites')
-                    .addChoices(
-                        { name: 'All time', value: 'all' },
-                        { name: 'Last 7 days', value: 'week' },
-                        { name: 'Last 30 days', value: 'month' },
-                    ),
-            ),
-        async execute(interaction: ChatInputCommandInteraction) {
-            const { guild } = interaction;
-            if (!guild) {
-                await interaction.reply({
-                    content: t('general.error_guild_only'),
-                    flags: MessageFlags.Ephemeral,
-                });
-                return;
-            }
-            const period = (interaction.options.getString('period') as LeaderboardPeriod | null) ?? 'all';
-            const logPrefix = `[LeaderboardCmd][Guild:${guild.id}]`;
-
-            // Public reply (no flags) — leaderboard is visible to everyone. Documented CV2
-            // pattern: defer plain, then set MessageFlags.IsComponentsV2 on editReply.
-            await interaction.deferReply();
-
-            try {
-                const { components, rowsOnPage } = await renderLeaderboardPage(ctx, guild, 0, period);
-                await interaction.editReply({ components, flags: MessageFlags.IsComponentsV2 });
-                logInfo(`${logPrefix} Served leaderboard (period=${period}, page=0, rows=${rowsOnPage}).`);
-            } catch (err) {
-                logError(`${logPrefix} Critical error:`, err);
-                const guildLocale = ctx.repos.guildConfig.getLocale(guild.id);
-                const errorContainer = new ContainerBuilder()
-                    .setAccentColor(0xed4245)
-                    .addTextDisplayComponents((td) => td.setContent(t('leaderboard.error_critical', {}, guildLocale)));
-                await interaction
-                    .editReply({ components: [errorContainer], flags: MessageFlags.IsComponentsV2 })
-                    .catch(() => {});
-            }
-        },
-    };
 }

@@ -13,20 +13,16 @@ function shouldLog(level: LogLevelName): boolean {
     return activeLevel() <= LOG_LEVELS[level];
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: logger accepts any printable argument
-export const logDebug = (...args: any[]): void => {
+export const logDebug = (...args: unknown[]): void => {
     if (shouldLog('DEBUG')) console.debug('[DEBUG]', ...args);
 };
-// biome-ignore lint/suspicious/noExplicitAny: logger accepts any printable argument
-export const logInfo = (...args: any[]): void => {
+export const logInfo = (...args: unknown[]): void => {
     if (shouldLog('INFO')) console.info('[INFO]', ...args);
 };
-// biome-ignore lint/suspicious/noExplicitAny: logger accepts any printable argument
-export const logWarn = (...args: any[]): void => {
+export const logWarn = (...args: unknown[]): void => {
     if (shouldLog('WARN')) console.warn('[WARN]', ...args);
 };
-// biome-ignore lint/suspicious/noExplicitAny: logger accepts any printable argument
-export const logError = (...args: any[]): void => {
+export const logError = (...args: unknown[]): void => {
     if (shouldLog('ERROR')) console.error('[ERROR]', ...args);
 };
 

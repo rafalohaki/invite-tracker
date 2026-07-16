@@ -18,7 +18,7 @@ export const EMBED_COLORS = {
     labels: 0xfee75c,
 } as const;
 
-/** One emoji per TrackedJoin status — shared by /invited, /who-invited, /server-stats. */
+/** One emoji per tracked-join status, shared by the user and admin panels. */
 export const JOIN_STATUS_EMOJI: Record<JoinStatus, string> = {
     validated: '✅',
     pending: '⏳',
@@ -31,13 +31,6 @@ export const JOIN_STATUS_EMOJI: Record<JoinStatus, string> = {
  * Gives Discord a moment to bump the `uses` counter so we don't read a stale value.
  */
 export const INVITE_FETCH_DELAY_MS = 2500;
-
-/**
- * Soft throttle between successive role-reward grants in the validation sweep.
- * Discord limits role updates to ~10 per 10 seconds per guild — 1.5s between members
- * gives a comfortable margin even when a single pass promotes many inviters at once.
- */
-export const ROLE_ASSIGN_THROTTLE_MS = 1500;
 
 /** Initial validation pass delay after the bot becomes ready. Lets the invite cache warm up first. */
 export const INITIAL_VALIDATION_DELAY_MS = 2 * 60 * 1000;

@@ -1,4 +1,4 @@
-import { INITIAL_VALIDATION_DELAY_MS, ROLE_ASSIGN_THROTTLE_MS } from '@/config/constants.ts';
+import { INITIAL_VALIDATION_DELAY_MS } from '@/config/constants.ts';
 import { env } from '@/config/env.ts';
 import type { BulkValidationUpdate } from '@/db/repositories/tracked-joins.ts';
 import { assignEligibleRoles } from '@/services/role-rewards.ts';
@@ -73,9 +73,8 @@ export async function runValidation(client: AppClient, ctx: AppContext): Promise
     }
 
     // Role-reward sweep: for every inviter whose validated count just changed,
-    // grant any reward whose threshold is now satisfied. One bulk role.add per
-    // inviter, with a soft throttle between inviters so we don't hit the
-    // per-guild "10 role updates / 10s" rate limit on a busy run.
+    // grant any reward whose threshold is now satisfied. Calls remain sequential;
+    // discord.js REST scheduling handles route and global rate limits.
     for (const [guildId, inviterIds] of promotedByInviter.entries()) {
         const guild = client.guilds.cache.get(guildId);
         if (!guild) continue;
@@ -89,7 +88,6 @@ export async function runValidation(client: AppClient, ctx: AppContext): Promise
             } catch (err) {
                 logError(`[ValidationTask][Guild:${guildId}][Inviter:${inviterId}] Role assignment failed:`, err);
             }
-            await Bun.sleep(ROLE_ASSIGN_THROTTLE_MS);
         }
     }
 

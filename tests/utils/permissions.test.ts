@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'bun:test';
-import { type Guild, PermissionFlagsBits, type Role } from 'discord.js';
-import { canAssignRole } from '@/utils/permissions.ts';
+import { type Guild, PermissionFlagsBits, PermissionsBitField, type Role } from 'discord.js';
+import { canAssignRole, hasManageGuildPermission } from '@/utils/permissions.ts';
+
+describe('hasManageGuildPermission', () => {
+    it('accepts Manage Guild and Administrator permissions', () => {
+        expect(hasManageGuildPermission(new PermissionsBitField(PermissionFlagsBits.ManageGuild))).toBe(true);
+        expect(hasManageGuildPermission(new PermissionsBitField(PermissionFlagsBits.Administrator))).toBe(true);
+    });
+
+    it('rejects missing or unrelated permissions', () => {
+        expect(hasManageGuildPermission(null)).toBe(false);
+        expect(hasManageGuildPermission(new PermissionsBitField(PermissionFlagsBits.SendMessages))).toBe(false);
+    });
+});
 
 // Minimal stub builders. We deliberately avoid discord.js' real constructors —
 // they require a Client instance — and only provide the fields canAssignRole reads.

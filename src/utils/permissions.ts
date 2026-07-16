@@ -1,4 +1,8 @@
-import { type Guild, PermissionFlagsBits, type Role } from 'discord.js';
+import { type Guild, PermissionFlagsBits, type PermissionsBitField, type Role } from 'discord.js';
+
+export function hasManageGuildPermission(permissions: Readonly<PermissionsBitField> | null | undefined): boolean {
+    return permissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
+}
 
 export function hasManageGuild(guild: Guild): boolean {
     return guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild) ?? false;

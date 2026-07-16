@@ -1,9 +1,10 @@
 {
     "compilerOptions": {
-        "target": "ES2022",
-        "module": "ESNext",
+        "target": "ESNext",
+        "module": "Preserve",
         "moduleResolution": "Bundler",
-        "lib": ["ES2023"],
+        "moduleDetection": "force",
+        "lib": ["ESNext"],
         "strict": true,
         "noUncheckedIndexedAccess": true,
         "noImplicitOverride": true,
@@ -12,7 +13,6 @@
         "exactOptionalPropertyTypes": true,
         "useUnknownInCatchVariables": true,
 
-        "esModuleInterop": true,
         "resolveJsonModule": true,
         "allowImportingTsExtensions": true,
         "verbatimModuleSyntax": true,
@@ -22,7 +22,7 @@
         "skipLibCheck": true,
         "forceConsistentCasingInFileNames": true,
 
-        "types": ["bun-types"],
+        "types": ["bun"],
 
         "paths": {
             "@/*": ["./src/*"]

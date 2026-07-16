@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
+import { YAML } from 'bun';
 import { env } from '@/config/env.ts';
 import type { Locale } from '@/types/db.ts';
 import { logError, logWarn } from '@/utils/logger.ts';
@@ -26,7 +26,7 @@ export function loadTranslations(): void {
     if (loaded) return;
     try {
         const raw = readFileSync(TRANSLATION_FILE, 'utf8');
-        const parsed = yaml.load(raw);
+        const parsed = YAML.parse(raw);
         if (!parsed || typeof parsed !== 'object') {
             throw new Error('YAML is empty or not an object');
         }

@@ -1,15 +1,5 @@
 import { z } from 'zod';
 
-const csvSchema = z
-    .string()
-    .optional()
-    .transform((raw) =>
-        (raw ?? '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-    );
-
 const boolSchema = z
     .string()
     .optional()
@@ -19,8 +9,6 @@ const envSchema = z.object({
     DISCORD_TOKEN: z.string().min(1, 'DISCORD_TOKEN is required'),
     CLIENT_ID: z.string().min(1, 'CLIENT_ID is required'),
     TEST_GUILD_ID: z.string().optional(),
-
-    ADMIN_IDS: csvSchema,
 
     LOG_LEVEL: z.enum(['DEBUG', 'INFO', 'WARN', 'ERROR']).default('INFO'),
 

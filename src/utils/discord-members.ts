@@ -58,13 +58,9 @@ export async function fetchMembersBatch(
 /**
  * Resolves a possibly-partial member into a usable GuildMember.
  *
- * Returns the original partial as a fallback when the fetch fails with
- * UNKNOWN_MEMBER / UNKNOWN_USER (the user already left) — the caller can still
- * read `.user.id` and `.guild.id` to mark records as left/flagged.
- *
  * Returns null when:
  *   - the input is non-partial but missing critical guild/user fields, or
- *   - the fetch failed for a reason other than "user already gone".
+ *   - the partial can no longer be fetched (including when the user already left).
  */
 export async function ensureFullMemberData(member: GuildMember | PartialGuildMember): Promise<GuildMember | null> {
     const prefix = `[EnsureMember][Guild:${member.guild?.id ?? 'N/A'}][User:${member.id}]`;
@@ -87,11 +83,7 @@ export async function ensureFullMemberData(member: GuildMember | PartialGuildMem
         return full;
     } catch (err) {
         if (isUnknownMemberOrUser(err)) {
-            if (member.user && member.guild) {
-                logDebug(`${prefix} Member already gone; returning partial as fallback.`);
-                return member as unknown as GuildMember;
-            }
-            logWarn(`${prefix} Member gone and partial has no usable IDs.`);
+            logDebug(`${prefix} Member already gone; full data is unavailable.`);
             return null;
         }
         logError(`${prefix} Unexpected fetch error:`, err);

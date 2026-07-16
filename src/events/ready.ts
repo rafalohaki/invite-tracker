@@ -9,11 +9,44 @@ export interface ReadyHandles {
     cancelValidation: () => void;
 }
 
-export function registerReady(client: AppClient, ctx: AppContext, handles: ReadyHandles): void {
+export interface ReadyOptions {
+    clearGuildCommandOverrides?: boolean;
+}
+
+async function clearGuildCommandOverrides(client: AppClient): Promise<void> {
+    let clearedScopes = 0;
+    for (const guild of client.guilds.cache.values()) {
+        try {
+            const commands = await guild.commands.fetch();
+            if (commands.size === 0) continue;
+            const names = commands
+                .map((command) => command.name)
+                .sort()
+                .join(', ');
+            await guild.commands.set([]);
+            clearedScopes++;
+            logInfo(`[Ready] Cleared ${commands.size} guild command override(s) in ${guild.name}: ${names}.`);
+        } catch (err) {
+            logError(`[Ready] Failed to clear guild command overrides in ${guild.name} (${guild.id}):`, err);
+        }
+    }
+    logInfo(`[Ready] Guild command cleanup complete: ${clearedScopes} scope(s) cleared.`);
+}
+
+export function registerReady(
+    client: AppClient,
+    ctx: AppContext,
+    handles: ReadyHandles,
+    options: ReadyOptions = {},
+): void {
     client.once(Events.ClientReady, async (readyClient) => {
         try {
             logInfo(`Logged in as ${readyClient.user.tag} (id ${readyClient.user.id})`);
             logInfo(`Operating in ${readyClient.guilds.cache.size} guild(s).`);
+
+            if (options.clearGuildCommandOverrides) {
+                await clearGuildCommandOverrides(client);
+            }
 
             try {
                 const activityText = t('general.activity_text');
@@ -29,7 +62,6 @@ export function registerReady(client: AppClient, ctx: AppContext, handles: Ready
             for (const guild of readyClient.guilds.cache.values()) {
                 if (await cacheGuildInvites(guild)) ok++;
                 else failed++;
-                await new Promise((r) => setTimeout(r, 300));
             }
             logInfo(`[Ready] Initial caching done: ${ok} ok, ${failed} failed/no-perm.`);
 

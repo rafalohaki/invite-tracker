@@ -7,11 +7,11 @@ import { registerGuildMemberAdd } from './guild-member-add.ts';
 import { registerGuildMemberRemove } from './guild-member-remove.ts';
 import { registerInteractionCreate } from './interaction-create.ts';
 import { registerInviteEvents } from './invite-events.ts';
-import { type ReadyHandles, registerReady } from './ready.ts';
+import { type ReadyHandles, type ReadyOptions, registerReady } from './ready.ts';
 
-export function registerEvents(client: AppClient, ctx: AppContext): ReadyHandles {
+export function registerEvents(client: AppClient, ctx: AppContext, readyOptions: ReadyOptions = {}): ReadyHandles {
     const handles: ReadyHandles = { cancelValidation: () => {} };
-    registerReady(client, ctx, handles);
+    registerReady(client, ctx, handles, readyOptions);
     registerInteractionCreate(client, ctx);
     registerGuildCreate(client);
     registerGuildDelete(client, ctx);

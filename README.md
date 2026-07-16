@@ -4,46 +4,37 @@ A Discord bot that tracks user-generated invites, validates joins after a config
 
 [![CI](https://github.com/rafalohaki/invite-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/rafalohaki/invite-tracker/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Bun](https://img.shields.io/badge/Bun-1.3+-000000.svg?logo=bun&logoColor=white)](https://bun.sh)
-[![discord.js](https://img.shields.io/badge/discord.js-v14.26-blue.svg?logo=discord&logoColor=white)](https://discord.js.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Bun](https://img.shields.io/badge/Bun-1.3.14-000000.svg?logo=bun&logoColor=white)](https://bun.sh)
+[![discord.js](https://img.shields.io/badge/discord.js-v14.27-blue.svg?logo=discord&logoColor=white)](https://discord.js.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0_strict-3178c6.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
 ## Features
 
 | Command | What it does |
 |---|---|
 | `/invite` | Generates (or returns) your personal permanent invite link, plus your validated / pending / bonus / total counts. |
-| `/leaderboard period:[all\|week\|month]` | Top inviters in this server, paginated 10 per page with Prev / Next buttons. `all` includes bonus invites. |
-| `/who-invited <user>` | Shows who invited a member (inviter, invite code, relative join time, status). |
-| `/invited [user]` | Lists the latest 20 members someone invited, with per-join status icons (defaults to you). |
-| `/server-stats` | Public server-wide stats: joins per status, lifetime joins/leaves, flagged rejoins, top inviter. |
-| `/check <user>` | _(admin)_ Inspect another user's invite stats, including flagged rejoins. |
-| `/bonus add\|remove <user> <amount> \| show <user>` | _(Manage Guild)_ Grant or revoke bonus invites; counts toward totals and role rewards. |
-| `/invite-labels add <code> <label> [role] \| remove <code> \| list` | _(Manage Guild)_ Label any invite ("YouTube", "Twitter"…) to track join sources; optional auto-role for members joining via that invite. |
-| `/invite-sources` | Public bar chart of joins per labeled invite — see where members come from. |
-| `/export leaderboard\|joins` | _(Manage Guild)_ CSV export: full leaderboard (validated/bonus/total + display names) or raw tracked joins. |
-| `/config get \| set <key> <value> \| reset <key>` | _(Manage Guild)_ Per-guild configuration with autocomplete on `key`. |
-| `/role-rewards add <threshold> <role> \| remove <threshold> \| list` | _(Manage Guild)_ Grant a role automatically when an inviter reaches N invites (validated + bonus). |
+| `/panel` | Opens a private user dashboard: all-time/7-day/30-day leaderboards, your invited members, who invited you, server statistics and join sources. |
+| `/admin` | _(Manage Guild)_ Opens a private administration dashboard for member inspection and bonuses, configuration, role rewards, invite labels/auto-roles and CSV exports. |
 
 Behind the scenes:
 
 - **Validated vs pending joins** — a join enters `pending` immediately; if the user is still in the guild after `validation_period_days` (default 7), it flips to `validated`. If they leave first, it flips to `left_early`.
-- **Anti-cheat rejoin detection** — if the same user leaves and rejoins via a *different* inviter inside the `anti_cheat_window_days` window (default 30), the new join is recorded as `flagged` and earns no validated credit. Visible in `/check`.
+- **Anti-cheat rejoin detection** — if the same user leaves and rejoins via a *different* inviter inside the `anti_cheat_window_days` window (default 30), the new join is recorded as `flagged` and earns no validated credit. Visible in the `/admin` member inspector.
 - **Anti-fake account-age filter** — when `min_account_age_days` is set, joins from Discord accounts younger than the threshold are `flagged` and earn no credit.
-- **Bonus invites** — admins can add/remove credit per user. The `all` leaderboard, `/invite`, `/check`, role rewards and the welcome `{count}` all use validated + bonus.
+- **Bonus invites** — admins can add/remove credit per user. The all-time leaderboard, `/invite`, admin member inspector, role rewards and the welcome `{count}` all use validated + bonus.
 - **Join/leave log** — set `log_channel_id` and the bot posts a line for every join (with inviter attribution, fake/rejoin flags and source label) and every leave. Mentions never ping.
 - **Invite labels (source tracking)** — label any invite code and the bot detects which code each join used (diffing use counts across *all* guild invites, not just bot-generated ones), records it in `JoinHistory`, and can auto-assign a role per label. Fake-flagged accounts never receive auto-roles.
 - **Live invite cache** — `InviteCreate`/`InviteDelete` gateway events keep the uses cache fresh and purge deleted bot invites from the DB immediately.
-- **Role rewards** — checked on every promotion to `validated` and on every `/bonus add`. Bulk `member.roles.add(array)` for rate-limit friendliness; hierarchy + permission check before every grant.
-- **i18n** — every user-facing string lives in `src/i18n/custom-lang.yaml` (English + Polish `custom` section). Global default via `LOCALE_LANG`; per-guild override via `/config set locale custom|en`.
+- **Role rewards** — checked on every promotion to `validated` and after positive bonus adjustments. Bulk `member.roles.add(array)` for rate-limit friendliness; hierarchy + permission check before every grant.
+- **i18n** — translated result strings live in `src/i18n/custom-lang.yaml` (English + Polish `custom` section). Global default via `LOCALE_LANG`; per-guild override in `/admin`.
 
 ## Requirements
 
-- **[Bun](https://bun.sh) ≥ 1.3.0** — runs `.ts` natively, no build step on prod.
+- **[Bun](https://bun.sh) ≥ 1.3.14** — runs `.ts` natively, no build step on prod.
 - A Discord bot application ([Developer Portal](https://discord.com/developers/applications)) with:
   - **Privileged Intent: `GUILD_MEMBERS`** enabled in the Bot tab.
   - Bot scopes: `bot`, `applications.commands`.
-  - Permissions in invite URL: `Manage Guild`, `Create Instant Invite`, and `Manage Roles` (only if you plan to use `/role-rewards`).
+  - Permissions in invite URL: `Manage Guild`, `Create Instant Invite`, and `Manage Roles` (only if you use role rewards or label auto-roles).
 
 ## Setup (local)
 
@@ -52,10 +43,13 @@ git clone https://github.com/rafalohaki/invite-tracker.git
 cd invite-tracker
 bun install
 cp .env.example .env
-# fill in DISCORD_TOKEN, CLIENT_ID, ADMIN_IDS
-bun run deploy:commands   # register slash commands with Discord
-bun run start             # or `bun run dev` for hot-reload
+# fill in DISCORD_TOKEN and CLIENT_ID
+bun run deploy:commands   # one-off command sync (TEST_GUILD_ID scope, otherwise global)
+bun run start             # production bot without command registration
+bun run dev               # command sync + bot, repeated on every hot reload
 ```
+
+On startup and every watched source reload, `bun run dev` sends one bulk `PUT` containing the complete command set. It uses the optional `TEST_GUILD_ID` when configured; otherwise it updates global commands using the existing `DISCORD_TOKEN` and `CLIENT_ID`. Discord atomically replaces commands in the selected scope. After a global dev sync, the bot also removes stale guild-level overrides so Discord cannot display both scopes at once.
 
 ## Configuration
 
@@ -65,8 +59,7 @@ bun run start             # or `bun run dev` for hot-reload
 |---|---|---|
 | `DISCORD_TOKEN` | — | Bot token. **Required.** |
 | `CLIENT_ID` | — | Application ID. **Required.** |
-| `TEST_GUILD_ID` | _(unset)_ | If set, `deploy:commands` registers slash commands to this guild only (near-instant updates for dev). |
-| `ADMIN_IDS` | _(empty)_ | Comma-separated user IDs allowed to use `/check`. |
+| `TEST_GUILD_ID` | _(unset)_ | Optional command-sync scope. When set, `dev` and `deploy:commands` update this guild; when unset, they update global commands. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR`. |
 | `DATABASE_PATH` | `./invites.db` | SQLite file path. In Docker: `/data/invites.db`. |
 | `LOCALE_LANG` | `en` | Default locale (`en` \| `custom`). |
@@ -76,7 +69,7 @@ bun run start             # or `bun run dev` for hot-reload
 | `MIN_ACCOUNT_AGE_DAYS` | `0` | Joins from accounts younger than this are flagged as fake. `0` disables. |
 | `PERFORM_GUILD_DELETE_CLEANUP` | `false` | If `true`, wipes guild-scoped DB rows when the bot leaves a guild. |
 
-### Per-guild configuration (`/config`)
+### Per-guild configuration (`/admin` → Configuration)
 
 Every guild can override the environment defaults without a redeploy:
 
@@ -90,11 +83,7 @@ Every guild can override the environment defaults without a redeploy:
 | `min_account_age_days` | integer 0–365 (`0` = off) | `7` |
 | `log_channel_id` | snowflake | `123456789012345678` |
 
-```text
-/config set welcome_channel_id 123456789012345678
-/config set welcome_template Welcome {user}, invited by {inviter}!
-/config get
-```
+Open `/admin`, choose **Configuration**, select a key, then enter its new value. Submitting an empty value resets that key to its environment default.
 
 Template placeholders: `{user}`, `{inviter}`, `{count}`. `@everyone`, `@here`, and role mentions in the template text are stripped by `allowedMentions` at send time — only the invitee and inviter are pinged.
 
@@ -105,7 +94,7 @@ cp .env.example .env   # then fill in real values
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-- Single-stage `oven/bun:1.3-slim` image, non-root user `bot:1001`.
+- Single-stage `oven/bun:1.3.14-slim` image, non-root user `bot:1001`.
 - SQLite file lives in a named volume `invite-tracker-data` mounted at `/data`. Survives `docker compose down`.
 - Log rotation: 10 MB × 3 files per container.
 
@@ -118,11 +107,11 @@ docker compose -f deploy/docker-compose.yml run --rm bot bun src/deploy-commands
 ## Development
 
 ```bash
-bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (133 tests, in-memory SQLite, zero Discord I/O)
+bun run dev        # sync guild/global commands, then start; repeats on hot reload
+bun run test       # bun test (141 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
-bun run typecheck  # tsc --noEmit
+bun run typecheck  # TypeScript 7 native compiler (`tsc --noEmit`)
 bun run audit      # bun audit (currently 0 vulnerabilities)
 bun run verify     # lint + typecheck + test
 ```

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { normalizeInviteCode } from '@/commands/invite-labels.ts';
+import { normalizeInviteCode } from '@/utils/invite-code.ts';
 
 describe('normalizeInviteCode', () => {
     it('passes a bare code through', () => {

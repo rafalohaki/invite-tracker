@@ -91,16 +91,17 @@ en: # Default English strings (MUST be present)
   ## Invite Sources Command
   sources:
     embed_title: "Join sources for {guild_name}"
-    no_labels: "No labeled invites yet. Admins can label invites with `/invite-labels add` to track where members come from."
+    no_labels: "No labeled invites yet. Admins can add labels in `/admin` to track where members come from."
     other_line: "Unlabeled / unknown source: `{count}` of `{total}` recorded joins."
 
   ## General Bot Strings
   general: # <-- CORRECT PARENT SECTION
     error_guild_only: "This command can only be used within a server channel."
+    error_manage_guild_required: "You need the Manage Server permission to use this command."
     error_unknown_command: "Error: This command seems to be unregistered or invalid."
     error_interaction_failed_reply: "Failed to reply to interaction." # Logged when reply fails
     error_command_execution: "Sorry, an unexpected error occurred while executing that command. Please try again later." # User facing generic error
-    activity_text: "/invite | /leaderboard" # <-- CORRECTLY NESTED KEY
+    activity_text: "/invite | /panel | /admin" # <-- CORRECTLY NESTED KEY
 
 custom: # Add your custom language translations here
   ## Invite Command
@@ -194,13 +195,14 @@ custom: # Add your custom language translations here
   ## Invite Sources Command
   sources:
     embed_title: "Źródła dołączeń dla {guild_name}"
-    no_labels: "Brak oznaczonych zaproszeń. Administratorzy mogą oznaczać zaproszenia komendą `/invite-labels add`, aby śledzić skąd przychodzą członkowie."
+    no_labels: "Brak oznaczonych zaproszeń. Administratorzy mogą dodać etykiety w `/admin`, aby śledzić skąd przychodzą członkowie."
     other_line: "Bez etykiety / nieznane źródło: `{count}` z `{total}` zarejestrowanych dołączeń."
 
   ## General Bot Strings
   general:
     error_guild_only: "Ta komenda może być używana tylko na kanale serwera."
+    error_manage_guild_required: "Do użycia tej komendy wymagane jest uprawnienie Zarządzanie serwerem."
     error_unknown_command: "Błąd: Ta komenda wydaje się być niezarejestrowana lub nieprawidłowa."
     error_interaction_failed_reply: "Nie udało się odpowiedzieć na interakcję." # Logged when reply fails
     error_command_execution: "Przepraszamy, wystąpił nieoczekiwany błąd podczas wykonywania tej komendy. Spróbuj ponownie później." # User facing generic error
-    activity_text: "/invite | /leaderboard" # Translate if desired, e.g., "/invite | /ranking"
+    activity_text: "/invite | /panel | /admin"

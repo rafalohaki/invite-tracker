@@ -9,6 +9,7 @@ export function createClient(): AppClient {
             GatewayIntentBits.GuildMembers, // PRIVILEGED — enable in Developer Portal
         ],
         partials: [Partials.GuildMember],
+        allowedMentions: { parse: [], repliedUser: false },
     }) as AppClient;
     client.commands = new Collection<string, Command>();
     return client;

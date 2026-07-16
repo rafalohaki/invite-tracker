@@ -87,7 +87,7 @@ export class GuildConfigRepository {
         };
     }
 
-    /** Writes a single key. Use ConfigValueSchema (in commands/config.ts) to validate `value` first. */
+    /** Writes one key after the caller validates its value. */
     set(guildId: string, key: ConfigKey, value: ConfigValue): void {
         this.stmtUpsertEmpty.run(guildId);
         this.dispatchSet(guildId, key, value);

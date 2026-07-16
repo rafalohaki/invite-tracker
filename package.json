@@ -6,11 +6,12 @@
     "private": true,
     "license": "MIT",
     "engines": {
-        "bun": ">=1.3.0"
+        "bun": ">=1.3.14"
     },
+    "packageManager": "bun@1.3.14",
     "scripts": {
         "start": "bun src/index.ts",
-        "dev": "bun --watch src/index.ts",
+        "dev": "bun --watch src/dev.ts",
         "deploy:commands": "bun src/deploy-commands.ts",
         "test": "bun test",
         "test:watch": "bun test --watch",
@@ -21,18 +22,16 @@
         "verify": "bun run lint && bun run typecheck && bun run test"
     },
     "dependencies": {
-        "discord.js": "~14.26.4",
-        "js-yaml": "^4.2.0",
+        "discord.js": "^14.27.0",
         "zod": "^4.4.3"
     },
     "devDependencies": {
-        "@biomejs/biome": "^2.4.16",
-        "@types/js-yaml": "^4.0.9",
-        "bun-types": "^1.3.14",
-        "typescript": "^6.0.3"
+        "@biomejs/biome": "^2.5.4",
+        "@types/bun": "^1.3.14",
+        "typescript": "^7.0.2"
     },
     "overrides": {
-        "lodash": ">=4.17.24",
-        "undici": ">=6.23.0"
+        "undici": "^6.27.0",
+        "ws": "^8.21.1"
     }
 }
