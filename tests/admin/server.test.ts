@@ -97,10 +97,11 @@ describe('admin panel API', () => {
         expect(put.status).toBe(200);
 
         const list = await app.fetch(new Request('http://localhost/api/settings'));
-        const data = (await list.json()) as { settings: Array<{ key: string; value: string }> };
+        const data = (await list.json()) as { settings: Array<{ key: string; value: string; secret: boolean }> };
         expect(data.settings).toHaveLength(1);
         expect(data.settings[0]?.key).toBe('DISCORD_TOKEN');
         expect(data.settings[0]?.value).toBe('********');
+        expect(data.settings[0]?.secret).toBe(true);
         expect(data.settings[0]?.value).not.toBe('super-secret-token');
 
         const del = await app.fetch(new Request('http://localhost/api/settings/DISCORD_TOKEN', { method: 'DELETE' }));

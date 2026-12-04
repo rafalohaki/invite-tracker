@@ -231,9 +231,10 @@ function csvResponse(filename: string, csv: string): Response {
     });
 }
 
+const SECRET_SETTING_KEYS = new Set(['DISCORD_TOKEN']);
+
 function maskSetting(key: string, value: string): string {
-    if (/TOKEN|SECRET|PASSWORD|KEY/i.test(key)) return '********';
-    return value;
+    return SECRET_SETTING_KEYS.has(key) ? '********' : value;
 }
 
 function listGuildIds(db: Database): string[] {
@@ -425,9 +426,14 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
         const settingsMatch = url.pathname.match(/^\/api\/settings\/([^/]+)\/?$/);
         if (url.pathname === '/api/settings' && req.method === 'GET') {
-            const rows = repos.appSettings.list();
+            const rows = repos.appSettings.list().filter((r) => KNOWN_SETTING_KEYS.has(r.key));
             return json({
-                settings: rows.map((r) => ({ key: r.key, value: maskSetting(r.key, r.value), updatedAt: r.updatedAt })),
+                settings: rows.map((r) => ({
+                    key: r.key,
+                    value: maskSetting(r.key, r.value),
+                    secret: SECRET_SETTING_KEYS.has(r.key),
+                    updatedAt: r.updatedAt,
+                })),
             });
         }
         if (url.pathname === '/api/settings' && req.method === 'PUT') {
@@ -797,34 +803,52 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
         return json({ error: 'not found' }, 404);
     }
 
-    const settingMeta: Record<string, { label: string; hint: string }> = {
+    const settingMeta: Record<
+        string,
+        { label: string; hint: string; type: 'text' | 'password' | 'number'; required?: boolean }
+    > = {
         DISCORD_TOKEN: {
-            label: 'Discord bot token',
-            hint: 'Wklej token bota z Discord Developer Portal → Bot → Reset Token.',
+            label: 'Discord bot token (wymagane)',
+            hint: 'Wymagane do startu bota. Wklej token z Discord Developer Portal → Bot → Reset Token.',
+            type: 'password',
+            required: true,
         },
         CLIENT_ID: {
-            label: 'Discord application ID',
-            hint: 'Application ID z Discord Developer Portal → General Information.',
+            label: 'Discord application ID (wymagane)',
+            hint: 'Wymagane do startu bota. Application ID z Discord Developer Portal → General Information.',
+            type: 'text',
+            required: true,
         },
-        TEST_GUILD_ID: { label: 'Test guild ID', hint: 'Opcjonalnie: ID serwera do testów komend slash.' },
-        ADMIN_IDS: { label: 'Admin user IDs', hint: 'Opcjonalnie: ID użytkowników Discord, oddzielone przecinkami.' },
-        LOG_LEVEL: { label: 'Log level', hint: 'DEBUG | INFO | WARN | ERROR' },
-        LOCALE_LANG: { label: 'Default locale', hint: 'en | pl | custom' },
-        VALIDATION_PERIOD_DAYS: { label: 'Validation period (days)', hint: 'Ile dni trwa walidacja zaproszenia.' },
+        TEST_GUILD_ID: { label: 'Test guild ID', hint: 'Opcjonalnie: 17–20 cyfr ID serwera testowego.', type: 'text' },
+        ADMIN_IDS: {
+            label: 'Admin user IDs',
+            hint: 'Opcjonalnie: ID użytkowników Discord, oddzielone przecinkami.',
+            type: 'text',
+        },
+        LOG_LEVEL: { label: 'Log level', hint: 'DEBUG | INFO | WARN | ERROR', type: 'text' },
+        LOCALE_LANG: { label: 'Default locale', hint: 'en | pl | custom', type: 'text' },
+        VALIDATION_PERIOD_DAYS: { label: 'Validation period (days)', hint: '0–365 dni.', type: 'number' },
         VALIDATION_CHECK_INTERVAL_MINUTES: {
             label: 'Validation check interval (min)',
-            hint: 'Co ile minut sprawdzać status.',
+            hint: '1–1440 minut.',
+            type: 'number',
         },
-        ANTI_CHEAT_WINDOW_DAYS: { label: 'Anti-cheat window (days)', hint: 'Okno wykrywania rejoins.' },
-        MIN_ACCOUNT_AGE_DAYS: { label: 'Minimum account age (days)', hint: '0 = wyłączone.' },
-        PERFORM_GUILD_DELETE_CLEANUP: { label: 'Guild delete cleanup', hint: 'true | false' },
+        ANTI_CHEAT_WINDOW_DAYS: { label: 'Anti-cheat window (days)', hint: '0–365 dni.', type: 'number' },
+        MIN_ACCOUNT_AGE_DAYS: {
+            label: 'Minimum account age (days)',
+            hint: '0–365 dni; 0 = wyłączone.',
+            type: 'number',
+        },
+        PERFORM_GUILD_DELETE_CLEANUP: { label: 'Guild delete cleanup', hint: 'true | false', type: 'text' },
     };
     const settingOptions = [...KNOWN_SETTING_KEYS]
         .map((key) => {
             const meta = settingMeta[key];
             const label = meta ? `${key} — ${meta.label}` : key;
-            const hint = meta?.hint ?? '';
-            return `<option value="${key}" data-hint="${hint}">${label}</option>`;
+            const hint = escapeHtml(meta?.hint ?? '');
+            const type = meta?.type ?? 'text';
+            const required = meta?.required ? ' data-required="1"' : '';
+            return `<option value="${key}" data-hint="${hint}" data-type="${type}"${required}>${escapeHtml(label)}</option>`;
         })
         .join('');
     const html = `<!doctype html>
@@ -838,7 +862,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .guild-item { cursor: pointer; }
 #guildList { max-height: 16rem; overflow: auto; }
-#settingsList table { min-width: 32rem; }
+#settingsList table { min-width: 28rem; }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -946,20 +970,20 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
           <form id="settingForm" class="row g-2">
             <div class="col-12 col-sm-5">
               <label class="form-label small" for="settingKey">Setting key</label>
-              <select id="settingKey" class="form-select">
+              <select id="settingKey" class="form-select" aria-describedby="settingHint">
                 <option value="">— wybierz ustawienie —</option>
                 ${settingOptions}
               </select>
             </div>
             <div class="col-12 col-sm-5">
               <label class="form-label small" for="settingValue">Setting value</label>
-              <input id="settingValue" class="form-control" placeholder="wartość" />
+              <input id="settingValue" class="form-control" placeholder="wartość" autocomplete="off" aria-describedby="settingHint" />
             </div>
             <div class="col-12 col-sm-2 d-grid align-self-end">
               <button class="btn btn-primary" type="submit">Save</button>
             </div>
             <div class="col-12">
-              <div id="settingHint" class="form-text">Wybierz klucz. Wymagane do startu bota: DISCORD_TOKEN i CLIENT_ID.</div>
+              <div id="settingHint" class="form-text" aria-live="polite">Wybierz klucz. Wymagane do startu bota: DISCORD_TOKEN i CLIENT_ID.</div>
             </div>
           </form>
           <div id="settingsStatus" class="form-text" role="status"></div>
@@ -1072,7 +1096,9 @@ async function api(path, options) {
   return data;
 }
 function issuesText(data) {
-  if (!data || !data.issues) return data && data.error ? data.error : 'Validation failed';
+  if (!data) return 'Validation failed';
+  if (data.message) return data.message;
+  if (!data.issues) return data.error || 'Validation failed';
   return data.issues.map((i) => (i.path && i.path.length ? i.path.join('.') + ': ' : '') + i.message).join('; ');
 }
 function formatTime(value) {
@@ -1242,8 +1268,9 @@ function renderSettings(settings) {
     return;
   }
   const table = el('table', 'table table-sm table-hover align-middle mb-0');
+  table.setAttribute('aria-label', 'Database setting overrides');
   const thead = el('thead'); const tr = el('tr');
-  ['Key','Value','Updated',''].forEach((h) => {
+  ['Key','Value','Updated','Actions'].forEach((h) => {
     const th = el('th', '', h);
     th.scope = 'col';
     tr.appendChild(th);
@@ -1255,14 +1282,20 @@ function renderSettings(settings) {
     const keyCell = el('td', 'font-monospace text-nowrap', s.key);
     keyCell.title = s.key;
     row.appendChild(keyCell);
-    row.appendChild(el('td', 'text-break', s.value));
+    const valueCell = el('td', 'text-break', s.value);
+    if (s.secret) {
+      const badge = el('span', 'badge text-bg-secondary ms-2', 'ukryte');
+      badge.title = 'Wartość jest ustawiona i ukryta';
+      valueCell.appendChild(badge);
+    }
+    row.appendChild(valueCell);
     row.appendChild(el('td', 'text-body-secondary small text-nowrap', formatTime(s.updatedAt)));
     const action = el('td', 'text-end');
-    const btn = el('button', 'btn btn-sm btn-outline-danger', 'Delete');
+    const btn = el('button', 'btn btn-sm btn-outline-danger', 'Clear override');
     btn.type = 'button';
-    btn.setAttribute('aria-label', 'Delete ' + s.key);
+    btn.setAttribute('aria-label', 'Clear override ' + s.key);
     btn.onclick = async () => {
-      if (!confirm('Delete setting ' + s.key + '?')) return;
+      if (!confirm('Clear override for ' + s.key + '? It will fall back to .env/default after restart.')) return;
       try { await api('/api/settings/' + encodeURIComponent(s.key), { method: 'DELETE' }); loadSettings(); }
       catch (err) { setStatus('settingsStatus', err.message, true); }
     };
@@ -1282,25 +1315,26 @@ function updateSettingInput() {
   const hint = document.getElementById('settingHint');
   const value = document.getElementById('settingValue');
   hint.textContent = opt?.dataset.hint || (key ? '' : 'Wybierz klucz. Wymagane do startu bota: DISCORD_TOKEN i CLIENT_ID.');
-  value.type = /TOKEN|SECRET|PASSWORD|KEY/.test(key) ? 'password' : 'text';
+  const type = opt?.dataset.type || 'text';
+  value.value = '';
+  value.type = type;
+  value.inputMode = type === 'number' ? 'numeric' : 'text';
+  value.required = Boolean(opt?.dataset.required);
   value.placeholder = key === 'DISCORD_TOKEN' ? 'wklej token bota' : key === 'CLIENT_ID' ? 'Application ID' : 'wartość';
 }
 document.getElementById('settingKey').onchange = updateSettingInput;
 document.getElementById('settingForm').onsubmit = async (e) => {
   e.preventDefault();
   const key = document.getElementById('settingKey').value.trim();
-  const value = document.getElementById('settingValue').value;
+  const value = document.getElementById('settingValue').value.trim();
   if (!key) { setStatus('settingsStatus', 'Wybierz setting key z listy.', true); return; }
   if (!value) { setStatus('settingsStatus', 'Wartość nie może być pusta.', true); return; }
   try {
     await api('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, value }) });
     document.getElementById('settingKey').value = '';
-    document.getElementById('settingValue').value = '';
-    document.getElementById('settingValue').type = 'text';
-    document.getElementById('settingValue').placeholder = 'wartość';
-    document.getElementById('settingHint').textContent = 'Zapisane. Zmiany env-backed zadziałają po restarcie bota.';
+    updateSettingInput();
+    await loadSettings();
     setStatus('settingsStatus', 'Saved ' + key);
-    loadSettings();
   } catch (err) { setStatus('settingsStatus', issuesText(err.data) || err.message, true); }
 };
 document.getElementById('configForm').onsubmit = async (e) => {
