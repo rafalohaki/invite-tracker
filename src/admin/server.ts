@@ -386,7 +386,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
         const guildMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/?$/);
         if (url.pathname === '/api/health') {
-            return json({ ok: true, db: 'sqlite' });
+            try {
+                db.query<{ ok: number }, []>('SELECT 1 AS ok').get();
+                return json({ ok: true, db: 'sqlite' });
+            } catch {
+                return json({ ok: false, db: 'sqlite' }, 503);
+            }
         }
 
         const settingsMatch = url.pathname.match(/^\/api\/settings\/([^/]+)\/?$/);
@@ -1049,6 +1054,8 @@ function renderGuildList() {
   const guilds = allGuilds.filter((g) => !filter || g.includes(filter));
   if (!guilds.length) {
     container.appendChild(el('div', 'list-group-item text-body-secondary', allGuilds.length ? 'No guilds match filter.' : 'No guilds yet. Paste a guild ID below.'));
+    toggleManage(selectedGuild !== null);
+    refreshExports();
     return;
   }
   guilds.forEach((g) => {
@@ -1326,7 +1333,7 @@ document.getElementById('bonusForm').onsubmit = async (e) => {
 document.getElementById('bonusUser').onchange = async () => {
   const base = guildBase();
   const userId = document.getElementById('bonusUser').value.trim();
-  if (!base || !/^d{17,20}$/.test(userId)) return;
+  if (!base || !/^\\d{17,20}$/.test(userId)) return;
   try {
     const data = await api(base + '/bonus/' + encodeURIComponent(userId));
     document.getElementById('bonusPreview').textContent = 'Current: bonus ' + data.bonus + ', validated ' + data.validated + ', total ' + data.total;
@@ -1392,6 +1399,7 @@ loadSettings();
             if (req.method === 'POST') {
                 const ip = getClientIp(req);
                 const now = Date.now();
+                pruneMap(loginAttempts, now);
                 const attempts = (loginAttempts.get(ip) ?? []).filter((t) => now - t < 60_000);
                 if (attempts.length >= 10) {
                     return new Response(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), {

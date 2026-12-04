@@ -35,10 +35,8 @@ Zasady każdej fazy: audyt → fix → `bun run verify` (typecheck + lint + test
 - Status: DONE.
 
 ## Faza 6 — Bonus: limity i total
-- Audyt: delta ±10000 ≠0, total bez capa, ujemny total, GET bonus nieużywany w UI.
-- Fix: DO ZROBIENIA — cap totalu lub dokumentacja, UI pokazuje poprzedni stan.
-- Verify: testy ±10000, ±10001 → 400, total z validated>0.
-- Status: TODO.
+- Decyzja: brak górnego capa totalu; delta ±10000 ≠0; ujemny total dozwolony i ukrywany na leaderboardzie ≤0; UI preview naprawiony.
+- Status: DONE.
 
 ## Faza 7 — CSV export + formula injection
 - Audyt: `csvEscape` neutralizuje `=,+,-,@`, nagłówki, filename, limity.

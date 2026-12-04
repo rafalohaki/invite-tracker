@@ -354,6 +354,23 @@ describe('admin panel API', () => {
         expect(last).toBe(429);
     });
 
+    test('bonus total has no upper cap', async () => {
+        for (let i = 0; i < 2; i++) {
+            const res = await app.fetch(
+                new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ userId: '123456789012345682', delta: 10000 }),
+                }),
+            );
+            expect(res.status).toBe(200);
+        }
+        const get = (await (
+            await app.fetch(new Request('http://localhost/api/guilds/123456789012345678/bonus/123456789012345682'))
+        ).json()) as { total: number };
+        expect(get.total).toBe(20000);
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {
