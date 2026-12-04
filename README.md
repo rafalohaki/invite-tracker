@@ -134,11 +134,26 @@ When `ADMIN_TOKEN` is set, the bot starts the panel in the same process. Standal
 - The panel binds to `127.0.0.1` by default. Set `ADMIN_HOST=0.0.0.0` only behind a reverse proxy with TLS.
 - `/api/health` checks SQLite and returns `503` when the DB is unavailable.
 
+## Events
+
+Invite contests, milestones and custom events are managed from the admin panel's **Eventy** section.
+
+- **Contest** rewards the top N inviters.
+- **Milestone** rewards everyone who reaches the threshold.
+- **Custom** uses manually entered points.
+- Rewards can be a Discord role and/or bonus invites.
+- Monthly series create the next event automatically.
+- A role granted by a series is removed after a full cycle without qualification.
+- `apply-rewards` is idempotent; roles are granted by the bot scheduler (every 5 min).
+- Role grants require `Manage Roles` and a role below the bot's highest role.
+
+The bot logs `[Events] Scheduler armed` after login. Failed role grants are visible in the event details.
+
 ## Development
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (167 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (202 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit
