@@ -898,8 +898,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             if (!event) return json({ error: 'not found' }, 404);
             if (req.method === 'GET') return json({ guildId, event });
             if (req.method === 'DELETE') {
-                if (event.status !== 'scheduled') return json({ error: 'only scheduled events can be deleted' }, 409);
-                if (Date.parse(event.startsAt) <= Date.now()) return json({ error: 'event already due' }, 409);
+                if (event.status !== 'scheduled' && event.status !== 'cancelled') {
+                    return json({ error: 'only scheduled or cancelled events can be deleted' }, 409);
+                }
+                if (event.status === 'scheduled' && Date.parse(event.startsAt) <= Date.now()) {
+                    return json({ error: 'event already due' }, 409);
+                }
                 if (
                     repos.events.listEntries(eventId).length > 0 ||
                     repos.events.listAwards(guildId, eventId).length > 0
