@@ -141,6 +141,7 @@ export class EventRepository {
             values.push(value);
         };
         if (patch.name !== undefined) set('name', patch.name);
+        if (patch.type !== undefined) set('type', patch.type);
         if (patch.cadence !== undefined) set('cadence', patch.cadence);
         if (patch.dayOfMonth !== undefined) set('dayOfMonth', patch.dayOfMonth);
         if (patch.durationDays !== undefined) set('durationDays', patch.durationDays);
@@ -276,15 +277,15 @@ export class EventRepository {
         const at = iso(atIso);
         return (
             this.db
-                .query<EventRow, [string, string, string, string, string]>(
+                .query<EventRow, [string, string, string, string, string, string]>(
                     `UPDATE Events
                      SET status = 'ended',
-                         endsAt = CASE WHEN endsAt > ? THEN ? ELSE endsAt END,
+                         endsAt = CASE WHEN endsAt > ? AND ? > startsAt THEN ? ELSE endsAt END,
                          updatedAt = ?
                      WHERE guildId = ? AND id = ? AND status = 'active'
                      RETURNING *`,
                 )
-                .get(at, at, nowIso(), guildId, eventId) ?? null
+                .get(at, at, at, nowIso(), guildId, eventId) ?? null
         );
     }
 
@@ -300,15 +301,15 @@ export class EventRepository {
         const at = iso(atIso);
         return (
             this.db
-                .query<EventRow, [string, string, string, string, string]>(
+                .query<EventRow, [string, string, string, string, string, string]>(
                     `UPDATE Events
                      SET status = 'cancelled',
-                         endsAt = CASE WHEN status = 'active' AND endsAt > ? THEN ? ELSE endsAt END,
+                         endsAt = CASE WHEN status = 'active' AND endsAt > ? AND ? > startsAt THEN ? ELSE endsAt END,
                          updatedAt = ?
                      WHERE guildId = ? AND id = ? AND status IN ('scheduled', 'active')
                      RETURNING *`,
                 )
-                .get(at, at, nowIso(), guildId, eventId) ?? null
+                .get(at, at, at, nowIso(), guildId, eventId) ?? null
         );
     }
 
@@ -608,7 +609,7 @@ export class EventRepository {
             const award = this.db
                 .query<EventAwardRow, [string, string, string]>(
                     `UPDATE EventAwards SET status = 'granted', reason = NULL, updatedAt = ?
-                     WHERE id = ? AND guildId = ? AND awardType = 'bonus' AND status = 'pending'
+                     WHERE id = ? AND guildId = ? AND awardType = 'bonus' AND status IN ('pending', 'failed')
                      RETURNING *`,
                 )
                 .get(nowIso(), awardId, guildId);

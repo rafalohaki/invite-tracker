@@ -1246,6 +1246,8 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
 .guild-item { cursor: pointer; }
 #guildList { max-height: 16rem; overflow: auto; }
 #settingsList table { min-width: 28rem; }
+dialog { width: min(760px, 95vw); border: 0; border-radius: .75rem; }
+dialog::backdrop { background: rgba(0, 0, 0, .65); }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -1263,6 +1265,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <a class="nav-link" href="#config">Konfiguracja</a>
     <a class="nav-link" href="#guild-data">Dane serwera</a>
     <a class="nav-link" href="#manage">Zarządzanie</a>
+    <a class="nav-link" href="#events">Eventy</a>
     <a class="nav-link" href="#settings">Ustawienia</a>
   </nav>
 
@@ -1458,6 +1461,62 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       <p class="form-text mt-3 mb-0">Eksport domyślnie 200 wierszy (max 1000 leaderboard / 5000 joins). Limit zmienisz w API.</p>
     </div>
   </section>
+  <section id="events" data-section class="card mt-4">
+    <div class="card-body">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+          <h2 class="h5 card-title mb-0">Eventy</h2>
+          <div id="eventsGuild" class="small text-body-secondary">Wybierz serwer.</div>
+        </div>
+        <div class="d-flex gap-2">
+          <button id="eventsRefresh" class="btn btn-sm btn-outline-secondary" type="button" disabled>Odśwież</button>
+          <button id="eventNew" class="btn btn-sm btn-primary" type="button" disabled>Nowy event</button>
+        </div>
+      </div>
+      <div id="eventsStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
+      <div class="row g-2 mb-3">
+        <div class="col-12 col-md-4">
+          <input id="eventSearch" class="form-control form-control-sm" type="search" placeholder="Szukaj eventu" aria-label="Szukaj eventu" />
+        </div>
+        <div class="col-6 col-md-2">
+          <select id="eventStatusFilter" class="form-select form-select-sm" aria-label="Filtr statusu">
+            <option value="">Wszystkie statusy</option>
+            <option value="scheduled">Zaplanowane</option>
+            <option value="active">Aktywne</option>
+            <option value="ended">Zakończone</option>
+            <option value="cancelled">Anulowane</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <select id="eventTypeFilter" class="form-select form-select-sm" aria-label="Filtr typu">
+            <option value="">Wszystkie typy</option>
+            <option value="contest">Konkurs</option>
+            <option value="milestone">Kamień milowy</option>
+            <option value="custom">Własny</option>
+          </select>
+        </div>
+      </div>
+      <div id="eventsList" aria-live="polite"></div>
+      <div id="eventDetail" class="mt-4" hidden></div>
+    </div>
+  </section>
+
+  <dialog id="eventDialog" aria-labelledby="eventDialogTitle">
+    <form id="eventForm" novalidate>
+      <div class="modal-header">
+        <h2 id="eventDialogTitle" class="h5 mb-0">Nowy event</h2>
+        <button id="eventDialogClose" class="btn-close" type="button" aria-label="Zamknij"></button>
+      </div>
+      <div class="modal-body">
+        <div id="eventFormStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
+        <div id="eventFields"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="eventCancel" class="btn btn-outline-secondary" type="button">Anuluj</button>
+        <button id="eventSave" class="btn btn-primary" type="submit">Utwórz event</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 <script>
 function el(tag, className, text) {
@@ -1597,6 +1656,7 @@ async function loadConfig(guildId) {
     renderGuildList();
     setStatus('configStatus', 'Wczytano ' + guildId);
     loadGuildData(guildId, seq);
+    loadEvents(guildId);
   } catch (err) {
     if (seq !== selectionSeq) return;
     if (selectedGuild) document.getElementById('configFields').disabled = false;

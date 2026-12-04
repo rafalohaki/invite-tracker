@@ -111,6 +111,55 @@ describe('EventRepository', () => {
         ]);
     });
 
+    test('updates series type and retries failed bonus awards', () => {
+        const db = createTestDb();
+        repo = createRepositories(db).events;
+        const series = repo.createSeries(G1, {
+            name: 'Series',
+            type: 'contest',
+            cadence: 'monthly',
+            dayOfMonth: 1,
+            durationDays: 7,
+            topN: 1,
+        });
+        expect(repo.updateSeries(G1, series.id, { type: 'milestone' })?.type).toBe('milestone');
+
+        const event = repo.createEvent(G1, {
+            name: 'Bonus',
+            type: 'contest',
+            startsAt: '2026-12-01T00:00:00.000Z',
+            endsAt: '2026-12-02T00:00:00.000Z',
+            topN: 1,
+            rewardBonusInvites: 2,
+        });
+        const award = repo.ensureAward(G1, event.id, 'u1', 'bonus', null, 2);
+        repo.markAwardFailed(G1, award.id, 'transient');
+        repo.grantBonusAward(G1, award.id);
+        expect(repo.getAward(G1, event.id, 'u1', 'bonus')?.status).toBe('granted');
+        expect(
+            db
+                .query<{ amount: number }, [string, string]>(
+                    'SELECT amount FROM BonusInvites WHERE guildId = ? AND userId = ?',
+                )
+                .get(G1, 'u1')?.amount,
+        ).toBe(2);
+    });
+
+    test('cancelling immediately after start does not violate the end-time check', () => {
+        const event = repo.createEvent(G1, {
+            name: 'Immediate',
+            type: 'contest',
+            startsAt: '2026-12-01T00:00:00.000Z',
+            endsAt: '2026-12-10T00:00:00.000Z',
+            topN: 1,
+        });
+        const started = repo.startEvent(G1, event.id, '2026-12-01T00:00:00.000Z');
+        expect(started?.status).toBe('active');
+        const cancelled = repo.cancelEvent(G1, event.id, '2026-12-01T00:00:00.000Z');
+        expect(cancelled?.status).toBe('cancelled');
+        expect(Date.parse(cancelled!.endsAt)).toBeGreaterThan(Date.parse(cancelled!.startsAt));
+    });
+
     test('custom entries override tracked joins', () => {
         const event = repo.createEvent(G1, {
             name: 'Custom',
