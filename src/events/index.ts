@@ -10,7 +10,7 @@ import { registerInviteEvents } from './invite-events.ts';
 import { type ReadyHandles, registerReady } from './ready.ts';
 
 export function registerEvents(client: AppClient, ctx: AppContext): ReadyHandles {
-    const handles: ReadyHandles = { cancelValidation: () => {} };
+    const handles: ReadyHandles = { cancelValidation: () => {}, stopEventScheduler: async () => {} };
     registerReady(client, ctx, handles);
     registerInteractionCreate(client, ctx);
     registerGuildCreate(client);

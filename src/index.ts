@@ -83,6 +83,8 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     try {
         eventHandles.cancelValidation();
         logInfo('Validation scheduler stopped.');
+        await eventHandles.stopEventScheduler();
+        logInfo('Event scheduler stopped.');
     } catch (err) {
         logError('Failed to stop validation scheduler:', err);
     }
