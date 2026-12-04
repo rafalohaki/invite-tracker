@@ -9,6 +9,7 @@ import type {
 } from 'discord.js';
 import type { AppSettingsRepository } from '@/db/repositories/app-settings.ts';
 import type { BonusInvitesRepository } from '@/db/repositories/bonus-invites.ts';
+import type { EventRepository } from '@/db/repositories/events.ts';
 import type { GuildConfigRepository } from '@/db/repositories/guild-config.ts';
 import type { InviteLabelsRepository } from '@/db/repositories/invite-labels.ts';
 import type { JoinHistoryRepository } from '@/db/repositories/join-history.ts';
@@ -24,6 +25,7 @@ export interface Repositories {
     roleRewards: RoleRewardsRepository;
     joinHistory: JoinHistoryRepository;
     bonusInvites: BonusInvitesRepository;
+    events: EventRepository;
     inviteLabels: InviteLabelsRepository;
 }
 
