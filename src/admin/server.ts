@@ -827,13 +827,13 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
         },
         LOG_LEVEL: { label: 'Log level', hint: 'DEBUG | INFO | WARN | ERROR', type: 'text' },
         LOCALE_LANG: { label: 'Default locale', hint: 'en | pl | custom', type: 'text' },
-        VALIDATION_PERIOD_DAYS: { label: 'Validation period (days)', hint: '0–365 dni.', type: 'number' },
+        VALIDATION_PERIOD_DAYS: { label: 'Okres walidacji (dni)', hint: '0–365 dni.', type: 'number' },
         VALIDATION_CHECK_INTERVAL_MINUTES: {
             label: 'Validation check interval (min)',
             hint: '1–1440 minut.',
             type: 'number',
         },
-        ANTI_CHEAT_WINDOW_DAYS: { label: 'Anti-cheat window (days)', hint: '0–365 dni.', type: 'number' },
+        ANTI_CHEAT_WINDOW_DAYS: { label: 'Okno anty-cheat (dni)', hint: '0–365 dni.', type: 'number' },
         MIN_ACCOUNT_AGE_DAYS: {
             label: 'Minimum account age (days)',
             hint: '0–365 dni; 0 = wyłączone.',
@@ -852,7 +852,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
         })
         .join('');
     const html = `<!doctype html>
-<html lang="en" data-bs-theme="dark">
+<html lang="pl" data-bs-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -874,20 +874,25 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   </div>
 </nav>
 <main class="container pb-5">
-  <nav class="nav nav-pills flex-wrap gap-2 mb-4" aria-label="Sections">
-    <a class="nav-link" href="#overview">Overview</a>
-    <a class="nav-link" href="#guilds">Guilds</a>
-    <a class="nav-link" href="#config">Config</a>
-    <a class="nav-link" href="#guild-data">Guild data</a>
-    <a class="nav-link" href="#manage">Manage</a>
-    <a class="nav-link" href="#settings">Settings</a>
+  <nav class="nav nav-pills flex-wrap gap-2 mb-4" aria-label="Sekcje">
+    <a class="nav-link" href="#overview">Podsumowanie</a>
+    <a class="nav-link" href="#guilds">Serwery</a>
+    <a class="nav-link" href="#config">Konfiguracja</a>
+    <a class="nav-link" href="#guild-data">Dane serwera</a>
+    <a class="nav-link" href="#manage">Zarządzanie</a>
+    <a class="nav-link" href="#settings">Ustawienia</a>
   </nav>
+
+  <div class="alert alert-info" role="note">
+    <strong>Jak zacząć:</strong> wybierz serwer w sekcji <strong>Serwery</strong>, uzupełnij <strong>Konfigurację</strong>, a na końcu zapisz.
+    Globalne ustawienia są opcjonalne — służą do tokenów i domyślnych wartości.
+  </div>
 
   <section id="overview" data-section class="card mb-4">
     <div class="card-body">
       <div class="d-flex justify-content-between align-items-center mb-3">
-        <h2 class="h5 card-title mb-0">Overview</h2>
-        <button id="refreshOverview" class="btn btn-sm btn-outline-secondary" type="button">Refresh</button>
+        <h2 class="h5 card-title mb-0">Podsumowanie</h2>
+        <button id="refreshOverview" class="btn btn-sm btn-outline-secondary" type="button">Odśwież</button>
       </div>
       <div id="overviewStats" class="row row-cols-2 row-cols-md-4 g-3" aria-live="polite"></div>
       <div id="overviewStatus" class="form-text" role="status"></div>
@@ -896,17 +901,17 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
 
   <section id="guilds" data-section class="card mb-4">
     <div class="card-body">
-      <h2 class="h5 card-title">Guilds</h2>
-      <input id="guildFilter" class="form-control mb-3" placeholder="Filter guilds…" aria-label="Filter guilds" />
+      <h2 class="h5 card-title">Serwery</h2>
+      <input id="guildFilter" class="form-control mb-3" placeholder="Filtruj serwery…" aria-label="Filtruj serwery" />
       <div id="guildList" class="list-group mb-3" aria-live="polite"></div>
       <div id="guildsStatus" class="form-text" role="status"></div>
       <form id="guildLoadForm" class="row g-2 mt-2">
         <div class="col-12 col-sm">
-          <label class="visually-hidden" for="newGuild">Guild ID</label>
-          <input id="newGuild" class="form-control" placeholder="Guild ID (17-20 digits)" />
+          <label class="visually-hidden" for="newGuild">ID serwera</label>
+          <input id="newGuild" class="form-control" placeholder="ID serwera (17–20 cyfr)" />
         </div>
         <div class="col-12 col-sm-auto d-grid">
-          <button class="btn btn-secondary" type="submit">Load guild</button>
+          <button class="btn btn-secondary" type="submit">Wczytaj serwer</button>
         </div>
       </form>
     </div>
@@ -916,44 +921,51 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <div class="col-lg-6">
       <section id="config" data-section class="card h-100">
         <div class="card-body">
-          <h2 class="h5 card-title">Config</h2>
+          <h2 class="h5 card-title">Konfiguracja</h2>
           <form id="configForm">
             <fieldset id="configFields" class="row g-3" disabled>
               <div class="col-md-6">
-                <label class="form-label" for="validation_period_days">Validation period (days)</label>
+                <label class="form-label" for="validation_period_days">Okres walidacji (dni)</label>
                 <input class="form-control" id="validation_period_days" name="validation_period_days" type="number" min="0" max="365" />
+                <div class="form-text">Ile dni trwa walidacja zaproszenia.</div>
               </div>
               <div class="col-md-6">
-                <label class="form-label" for="welcome_channel_id">Welcome channel ID</label>
+                <label class="form-label" for="welcome_channel_id">ID kanału powitań</label>
                 <input class="form-control" id="welcome_channel_id" name="welcome_channel_id" />
+                <div class="form-text">Kanał, na który bot wyśle powitanie.</div>
               </div>
               <div class="col-12">
-                <label class="form-label" for="welcome_template">Welcome template</label>
+                <label class="form-label" for="welcome_template">Szablon powitania</label>
                 <textarea class="form-control" id="welcome_template" name="welcome_template" rows="3"></textarea>
+                <div class="form-text">Miejsca: {user}, {inviter}, {count}.</div>
               </div>
               <div class="col-md-4">
-                <label class="form-label" for="locale">Locale</label>
-                <select class="form-select" id="locale" name="locale">
+                <label class="form-label" for="locale">Język</label>
+                <select class="form-select" id="locale" name="locale" aria-describedby="localeHelp">
                   <option value="en">en</option>
                   <option value="pl">pl</option>
                   <option value="custom">custom</option>
                 </select>
+                <div id="localeHelp" class="form-text">Język bota na tym serwerze.</div>
               </div>
               <div class="col-md-4">
-                <label class="form-label" for="anti_cheat_window_days">Anti-cheat window (days)</label>
+                <label class="form-label" for="anti_cheat_window_days">Okno anty-cheat (dni)</label>
                 <input class="form-control" id="anti_cheat_window_days" name="anti_cheat_window_days" type="number" min="0" max="365" />
+                <div class="form-text">Okno wykrywania fałszywych zaproszeń.</div>
               </div>
               <div class="col-md-4">
-                <label class="form-label" for="min_account_age_days">Min account age (days)</label>
+                <label class="form-label" for="min_account_age_days">Min. wiek konta (dni)</label>
                 <input class="form-control" id="min_account_age_days" name="min_account_age_days" type="number" min="0" max="365" />
+                <div class="form-text">0 = wyłączone.</div>
               </div>
               <div class="col-md-6">
-                <label class="form-label" for="log_channel_id">Log channel ID</label>
+                <label class="form-label" for="log_channel_id">ID kanału logów</label>
                 <input class="form-control" id="log_channel_id" name="log_channel_id" />
+                <div class="form-text">Kanał logów dołączeń i opuszczeń.</div>
               </div>
               <div class="col-12 d-flex gap-2">
-                <button type="submit" class="btn btn-primary" id="saveConfig">Save</button>
-                <button type="button" id="resetBtn" class="btn btn-outline-danger">Reset guild config</button>
+                <button type="submit" class="btn btn-primary" id="saveConfig">Zapisz</button>
+                <button type="button" id="resetBtn" class="btn btn-outline-danger">Resetuj konfigurację</button>
               </div>
             </fieldset>
           </form>
@@ -965,22 +977,22 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <div class="col-lg-6">
       <section id="settings" data-section class="card h-100">
         <div class="card-body">
-          <h2 class="h5 card-title">Global settings</h2>
+          <h2 class="h5 card-title">Ustawienia globalne</h2>
           <div id="settingsList" class="table-responsive mb-3"></div>
           <form id="settingForm" class="row g-2">
             <div class="col-12 col-sm-5">
-              <label class="form-label small" for="settingKey">Setting key</label>
+              <label class="form-label small" for="settingKey">Klucz ustawienia</label>
               <select id="settingKey" class="form-select" aria-describedby="settingHint">
                 <option value="">— wybierz ustawienie —</option>
                 ${settingOptions}
               </select>
             </div>
             <div class="col-12 col-sm-5">
-              <label class="form-label small" for="settingValue">Setting value</label>
+              <label class="form-label small" for="settingValue">Wartość</label>
               <input id="settingValue" class="form-control" placeholder="wartość" autocomplete="off" aria-describedby="settingHint" />
             </div>
             <div class="col-12 col-sm-2 d-grid align-self-end">
-              <button class="btn btn-primary" type="submit">Save</button>
+              <button class="btn btn-primary" type="submit">Zapisz</button>
             </div>
             <div class="col-12">
               <div id="settingHint" class="form-text" aria-live="polite">Wybierz klucz. Wymagane do startu bota: DISCORD_TOKEN i CLIENT_ID.</div>
@@ -995,32 +1007,32 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   <section id="guild-data" data-section class="card mt-4">
     <div class="card-body">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-        <h2 class="h5 card-title mb-0">Guild data</h2>
+        <h2 class="h5 card-title mb-0">Dane serwera</h2>
         <div class="d-flex gap-2">
           <a id="exportLeaderboard" class="btn btn-sm btn-outline-secondary" href="#">CSV leaderboard</a>
           <a id="exportJoins" class="btn btn-sm btn-outline-secondary" href="#">CSV joins</a>
-          <button id="refreshGuildData" class="btn btn-sm btn-outline-secondary" type="button" disabled>Refresh</button>
+          <button id="refreshGuildData" class="btn btn-sm btn-outline-secondary" type="button" disabled>Odśwież</button>
         </div>
       </div>
-      <div id="guildDataStatus" class="form-text" role="status">Select a guild.</div>
+      <div id="guildDataStatus" class="form-text" role="status">Wybierz serwer.</div>
       <div id="guildData" class="d-grid gap-3"></div>
     </div>
   </section>
 
   <section id="manage" data-section class="card mt-4">
     <div class="card-body">
-      <h2 class="h5 card-title">Manage guild</h2>
+      <h2 class="h5 card-title">Zarządzanie serwerem</h2>
       <div class="row g-4">
         <div class="col-md-4">
-          <h3 class="h6">Invite label</h3>
+          <h3 class="h6">Etykieta zaproszenia</h3>
           <form id="labelForm" class="d-grid gap-2">
             <fieldset id="labelFields" class="d-grid gap-2" disabled>
-            <label class="visually-hidden" for="labelCode">Invite code</label>
-            <input id="labelCode" class="form-control form-control-sm" placeholder="invite code" />
-            <label class="visually-hidden" for="labelText">Label</label>
-            <input id="labelText" class="form-control form-control-sm" placeholder="label (1-50)" maxlength="50" />
-            <label class="visually-hidden" for="labelRole">Auto role id</label>
-            <input id="labelRole" class="form-control form-control-sm" placeholder="auto role id (optional)" />
+            <label class="visually-hidden" for="labelCode">Kod zaproszenia</label>
+            <input id="labelCode" class="form-control form-control-sm" placeholder="kod zaproszenia" />
+            <label class="visually-hidden" for="labelText">Etykieta</label>
+            <input id="labelText" class="form-control form-control-sm" placeholder="etykieta (1–50)" maxlength="50" />
+            <label class="visually-hidden" for="labelRole">ID roli automatycznej</label>
+            <input id="labelRole" class="form-control form-control-sm" placeholder="ID roli automatycznej (opcjonalnie)" />
             <div class="d-flex gap-2">
               <button class="btn btn-sm btn-primary" type="submit" id="labelSave">Save label</button>
               <button id="labelDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
@@ -1030,13 +1042,13 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
           <div id="labelStatus" class="form-text" role="status"></div>
         </div>
         <div class="col-md-4">
-          <h3 class="h6">Role reward</h3>
+          <h3 class="h6">Nagroda za rolę</h3>
           <form id="rewardForm" class="d-grid gap-2">
             <fieldset id="rewardFields" class="d-grid gap-2" disabled>
-            <label class="visually-hidden" for="rewardThreshold">Threshold</label>
-            <input id="rewardThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" placeholder="threshold" />
-            <label class="visually-hidden" for="rewardRole">Role id</label>
-            <input id="rewardRole" class="form-control form-control-sm" placeholder="role id" />
+            <label class="visually-hidden" for="rewardThreshold">Próg</label>
+            <input id="rewardThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" placeholder="próg" />
+            <label class="visually-hidden" for="rewardRole">ID roli</label>
+            <input id="rewardRole" class="form-control form-control-sm" placeholder="ID roli" />
             <div class="d-flex gap-2">
               <button class="btn btn-sm btn-primary" type="submit" id="rewardSave">Add reward</button>
               <button id="rewardDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
@@ -1046,21 +1058,21 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
           <div id="rewardStatus" class="form-text" role="status"></div>
         </div>
         <div class="col-md-4">
-          <h3 class="h6">Bonus invites</h3>
+          <h3 class="h6">Bonusowe zaproszenia</h3>
           <form id="bonusForm" class="d-grid gap-2">
             <fieldset id="bonusFields" class="d-grid gap-2" disabled>
-            <label class="visually-hidden" for="bonusUser">User id</label>
-            <input id="bonusUser" class="form-control form-control-sm" placeholder="user id" />
-            <div id="bonusPreview" class="form-text">Select a guild and enter user id.</div>
-            <label class="visually-hidden" for="bonusDelta">Delta</label>
-            <input id="bonusDelta" class="form-control form-control-sm" type="number" min="-10000" max="10000" placeholder="delta (≠0)" />
-            <button class="btn btn-sm btn-primary" type="submit" id="bonusSave">Adjust bonus</button>
+            <label class="visually-hidden" for="bonusUser">ID użytkownika</label>
+            <input id="bonusUser" class="form-control form-control-sm" placeholder="ID użytkownika" />
+            <div id="bonusPreview" class="form-text">Wybierz serwer i wpisz ID użytkownika.</div>
+            <label class="visually-hidden" for="bonusDelta">Zmiana</label>
+            <input id="bonusDelta" class="form-control form-control-sm" type="number" min="-10000" max="10000" placeholder="zmiana (≠0)" />
+            <button class="btn btn-sm btn-primary" type="submit" id="bonusSave">Zmień bonus</button>
             </fieldset>
           </form>
           <div id="bonusStatus" class="form-text" role="status"></div>
         </div>
       </div>
-      <p class="form-text mt-3 mb-0">Exports default to 200 rows (max 1000 leaderboard / 5000 joins). Use API limit param for more.</p>
+      <p class="form-text mt-3 mb-0">Eksport domyślnie 200 wierszy (max 1000 leaderboard / 5000 joins). Limit zmienisz w API.</p>
     </div>
   </section>
 </main>
@@ -1119,7 +1131,7 @@ function tableCard(title, headers, rows) {
   const body = el('div', 'card-body');
   body.appendChild(el('h3', 'h6 card-title', title));
   if (!rows.length) {
-    body.appendChild(el('p', 'text-body-secondary mb-0', 'No data.'));
+    body.appendChild(el('p', 'text-body-secondary mb-0', 'Brak danych.'));
   } else {
     const wrap = el('div', 'table-responsive');
     const table = el('table', 'table table-sm table-hover align-middle mb-0');
@@ -1146,15 +1158,17 @@ function renderGuildList() {
   const filter = (document.getElementById('guildFilter').value || '').trim();
   const guilds = allGuilds.filter((g) => !filter || g.includes(filter));
   if (!guilds.length) {
-    container.appendChild(el('div', 'list-group-item text-body-secondary', allGuilds.length ? 'No guilds match filter.' : 'No guilds yet. Paste a guild ID below.'));
+    container.appendChild(el('div', 'list-group-item text-body-secondary', allGuilds.length ? 'Brak wyników filtra.' : 'Brak serwerów. Wpisz ID serwera poniżej.'));
     toggleManage(selectedGuild !== null);
     refreshExports();
     return;
   }
   guilds.forEach((g) => {
-    const btn = el('button', 'list-group-item list-group-item-action guild-item', g);
+    const btn = el('button', 'list-group-item list-group-item-action guild-item d-flex justify-content-between align-items-center');
     btn.type = 'button';
     if (g === selectedGuild) { btn.classList.add('active'); btn.setAttribute('aria-current', 'true'); }
+    btn.appendChild(el('span', '', g));
+    btn.appendChild(el('span', 'badge text-bg-secondary', g === selectedGuild ? 'aktywny' : 'wybierz'));
     btn.onclick = () => loadConfig(g);
     container.appendChild(btn);
   });
@@ -1168,12 +1182,13 @@ function toggleManage(enabled) {
   }
 }
 async function loadGuilds() {
-  setStatus('guildsStatus', 'Loading guilds…');
+  setStatus('guildsStatus', 'Wczytywanie serwerów…');
   try {
     const data = await api('/api/guilds');
     allGuilds = data.guilds || [];
     renderGuildList();
     setStatus('guildsStatus', '');
+    if (!selectedGuild && allGuilds.length === 1 && allGuilds[0]) loadConfig(allGuilds[0]);
   } catch (err) { setStatus('guildsStatus', err.message, true); }
 }
 function fillConfig(cfg) {
@@ -1185,7 +1200,7 @@ function fillConfig(cfg) {
 }
 async function loadConfig(guildId) {
   const seq = ++selectionSeq;
-  setStatus('configStatus', 'Loading ' + guildId + '…');
+  setStatus('configStatus', 'Wczytywanie ' + guildId + '…');
   document.getElementById('configFields').disabled = true;
   try {
     const data = await api('/api/guilds/' + encodeURIComponent(guildId));
@@ -1197,7 +1212,7 @@ async function loadConfig(guildId) {
     document.getElementById('refreshGuildData').disabled = false;
     toggleManage(true);
     renderGuildList();
-    setStatus('configStatus', 'Loaded ' + guildId);
+    setStatus('configStatus', 'Wczytano ' + guildId);
     loadGuildData(guildId, seq);
   } catch (err) {
     if (seq !== selectionSeq) return;
@@ -1210,27 +1225,27 @@ function renderGuildData(data) {
   clear(container);
   const counts = data.overview.counts || {};
   const stats = el('div', 'row row-cols-2 row-cols-md-4 g-3');
-  [['Invite records','invites'],['Tracked joins','trackedJoins'],['Join history','joinHistory'],['Labels','labels'],['Role rewards','roleRewards'],['Bonus invites','bonusInvites']].forEach(([label,key]) => {
+  [['Zaproszenia','invites'],['Śledzone dołączenia','trackedJoins'],['Historia dołączeń','joinHistory'],['Etykiety','labels'],['Nagrody za role','roleRewards'],['Bonusowe zaproszenia','bonusInvites']].forEach(([label,key]) => {
     if (counts[key] !== undefined) stats.appendChild(statCard(label, counts[key]));
   });
   container.appendChild(stats);
   const statuses = (data.overview.statuses || []).map((s) => s.status + ': ' + s.c);
   if (statuses.length) container.appendChild(el('div', 'text-body-secondary small', statuses.join(' · ')));
-  container.appendChild(tableCard('Top inviters', ['User', 'Code', 'Joins', 'Validated', 'Bonus'],
+  container.appendChild(tableCard('Najwięcej zaproszeń', ['Użytkownik', 'Kod', 'Dołączenia', 'Zatwierdzone', 'Bonus'],
     (data.invites.inviters || []).map((r) => [r.userId, r.inviteCode, r.joins, r.validated, r.bonus])));
-  container.appendChild(tableCard('Recent joins', ['Joined', 'Invitee', 'Inviter', 'Code', 'Status', 'Validated', 'Left'],
+  container.appendChild(tableCard('Ostatnie dołączenia', ['Dołączył', 'Zaproszony', 'Zapraszający', 'Kod', 'Status', 'Zatwierdzono', 'Opuścił'],
     (data.joins.joins || []).map((r) => [formatTime(r.joinTimestamp), r.inviteeId, r.inviterId, r.inviteCodeUsed, r.status, formatTime(r.validationTimestamp), formatTime(r.leaveTimestamp)])));
-  container.appendChild(tableCard('Invite labels', ['Code', 'Label', 'Auto-role', 'Updated'],
+  container.appendChild(tableCard('Etykiety zaproszeń', ['Kod', 'Etykieta', 'Rola automatyczna', 'Zaktualizowano'],
     (data.labels.labels || []).map((r) => [r.inviteCode, r.label, r.autoRoleId || '—', formatTime(r.updatedAt)])));
-  container.appendChild(tableCard('Role rewards', ['Threshold', 'Role ID', 'Created'],
+  container.appendChild(tableCard('Nagrody za role', ['Próg', 'ID roli', 'Utworzono'],
     (data.rewards.roleRewards || []).map((r) => [r.threshold, r.roleId, formatTime(r.createdAt)])));
   const details = el('details');
-  details.appendChild(el('summary', 'text-body-secondary', 'Raw JSON'));
+  details.appendChild(el('summary', 'text-body-secondary', 'Surowe JSON'));
   const pre = el('pre', 'json mt-2 mb-0', JSON.stringify(data, null, 2));
   details.appendChild(pre); container.appendChild(details);
 }
 async function loadGuildData(guildId, seq) {
-  setStatus('guildDataStatus', 'Loading guild data…');
+  setStatus('guildDataStatus', 'Wczytywanie danych serwera…');
   const base = '/api/guilds/' + encodeURIComponent(guildId);
   try {
     const [overview, invites, joins, labels, rewards] = await Promise.all([
@@ -1252,7 +1267,7 @@ function renderOverview(data) {
   const container = document.getElementById('overviewStats');
   clear(container);
   const counts = data.counts || {};
-  const labels = { guilds:'Guilds', invites:'Invite records', trackedJoins:'Tracked joins', joinHistory:'Join history', labels:'Labels', roleRewards:'Role rewards', bonusInvites:'Bonus invites', settings:'Settings' };
+  const labels = { guilds:'Serwery', invites:'Zaproszenia', trackedJoins:'Śledzone dołączenia', joinHistory:'Historia dołączeń', labels:'Etykiety', roleRewards:'Nagrody za role', bonusInvites:'Bonusowe zaproszenia', settings:'Ustawienia' };
   Object.keys(labels).forEach((key) => { if (counts[key] !== undefined) container.appendChild(statCard(labels[key], counts[key])); });
 }
 async function loadOverview() {
@@ -1264,13 +1279,13 @@ function renderSettings(settings) {
   const container = document.getElementById('settingsList');
   clear(container);
   if (!settings.length) {
-    container.appendChild(el('p', 'text-body-secondary mb-0', 'No database overrides. Environment defaults apply.'));
+    container.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nadpisań w bazie. Używane są wartości z .env.'));
     return;
   }
   const table = el('table', 'table table-sm table-hover align-middle mb-0');
   table.setAttribute('aria-label', 'Database setting overrides');
   const thead = el('thead'); const tr = el('tr');
-  ['Key','Value','Updated','Actions'].forEach((h) => {
+  ['Klucz','Wartość','Zaktualizowano','Akcje'].forEach((h) => {
     const th = el('th', '', h);
     th.scope = 'col';
     tr.appendChild(th);
@@ -1291,11 +1306,11 @@ function renderSettings(settings) {
     row.appendChild(valueCell);
     row.appendChild(el('td', 'text-body-secondary small text-nowrap', formatTime(s.updatedAt)));
     const action = el('td', 'text-end');
-    const btn = el('button', 'btn btn-sm btn-outline-danger', 'Clear override');
+    const btn = el('button', 'btn btn-sm btn-outline-danger', 'Wyczyść nadpisanie');
     btn.type = 'button';
-    btn.setAttribute('aria-label', 'Clear override ' + s.key);
+    btn.setAttribute('aria-label', 'Wyczyść nadpisanie ' + s.key);
     btn.onclick = async () => {
-      if (!confirm('Clear override for ' + s.key + '? It will fall back to .env/default after restart.')) return;
+      if (!confirm('Wyczyść nadpisanie for ' + s.key + '? It will fall back to .env/default after restart.')) return;
       try { await api('/api/settings/' + encodeURIComponent(s.key), { method: 'DELETE' }); loadSettings(); }
       catch (err) { setStatus('settingsStatus', err.message, true); }
     };
@@ -1339,7 +1354,7 @@ document.getElementById('settingForm').onsubmit = async (e) => {
 };
 document.getElementById('configForm').onsubmit = async (e) => {
   e.preventDefault();
-  if (!selectedGuild) { setStatus('configStatus', 'No guild selected', true); return; }
+  if (!selectedGuild) { setStatus('configStatus', 'Najpierw wybierz serwer', true); return; }
   const form = e.target;
   const payload = {};
   for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id']) {
@@ -1353,17 +1368,17 @@ document.getElementById('configForm').onsubmit = async (e) => {
     const data = await api('/api/guilds/' + encodeURIComponent(selectedGuild), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     loadedConfig = data.config || loadedConfig;
     fillConfig(loadedConfig);
-    setStatus('configStatus', 'Saved');
+    setStatus('configStatus', 'Zapisano');
   } catch (err) { setStatus('configStatus', issuesText(err.data) || err.message, true); }
   finally { btn.disabled = false; }
 };
 document.getElementById('resetBtn').onclick = async () => {
   if (!selectedGuild) return;
-  if (!confirm('Reset guild config to defaults?')) return;
+  if (!confirm('Resetuj konfigurację to defaults?')) return;
   try {
     await api('/api/guilds/' + encodeURIComponent(selectedGuild), { method: 'DELETE' });
     loadedConfig = {};
-    setStatus('configStatus', 'Reset');
+    setStatus('configStatus', 'Zresetowano');
     loadConfig(selectedGuild);
   } catch (err) { setStatus('configStatus', err.message, true); }
 };
@@ -1396,17 +1411,17 @@ function refreshExports() {
 }
 function setBusy(id, busy, label) {
   const btn = document.getElementById(id);
-  if (btn) { btn.disabled = busy; if (label) btn.textContent = busy ? 'Saving…' : label; }
+  if (btn) { btn.disabled = busy; if (label) btn.textContent = busy ? 'Zapisywanie…' : label; }
 }
 document.getElementById('labelForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
-  if (!base) { setStatus('labelStatus', 'No guild selected', true); return; }
+  if (!base) { setStatus('labelStatus', 'Najpierw wybierz serwer', true); return; }
   setBusy('labelSave', true);
-  setStatus('labelStatus', 'Saving…');
+  setStatus('labelStatus', 'Zapisywanie…');
   try {
     await api(base + '/labels', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ inviteCode: document.getElementById('labelCode').value.trim(), label: document.getElementById('labelText').value.trim(), autoRoleId: document.getElementById('labelRole').value.trim() || null }) });
-    setStatus('labelStatus', 'Saved');
+    setStatus('labelStatus', 'Zapisano');
     loadConfig(selectedGuild);
   } catch (err) { setStatus('labelStatus', issuesText(err.data) || err.message, true); }
   finally { setBusy('labelSave', false, 'Save label'); }
@@ -1422,12 +1437,12 @@ document.getElementById('labelDelete').onclick = async () => {
 document.getElementById('rewardForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
-  if (!base) { setStatus('rewardStatus', 'No guild selected', true); return; }
+  if (!base) { setStatus('rewardStatus', 'Najpierw wybierz serwer', true); return; }
   setBusy('rewardSave', true);
-  setStatus('rewardStatus', 'Saving…');
+  setStatus('rewardStatus', 'Zapisywanie…');
   try {
     await api(base + '/role-rewards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threshold: Number(document.getElementById('rewardThreshold').value), roleId: document.getElementById('rewardRole').value.trim() }) });
-    setStatus('rewardStatus', 'Saved');
+    setStatus('rewardStatus', 'Zapisano');
     loadConfig(selectedGuild);
   } catch (err) { setStatus('rewardStatus', issuesText(err.data) || err.message, true); }
   finally { setBusy('rewardSave', false, 'Add reward'); }
@@ -1443,15 +1458,15 @@ document.getElementById('rewardDelete').onclick = async () => {
 document.getElementById('bonusForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
-  if (!base) { setStatus('bonusStatus', 'No guild selected', true); return; }
+  if (!base) { setStatus('bonusStatus', 'Najpierw wybierz serwer', true); return; }
   setBusy('bonusSave', true);
-  setStatus('bonusStatus', 'Saving…');
+  setStatus('bonusStatus', 'Zapisywanie…');
   try {
     const data = await api(base + '/bonus', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: document.getElementById('bonusUser').value.trim(), delta: Number(document.getElementById('bonusDelta').value) }) });
-    setStatus('bonusStatus', data.total < 0 ? 'Total: ' + data.total + ' (hidden from leaderboard ≤0)' : 'Total: ' + data.total);
+    setStatus('bonusStatus', data.total < 0 ? 'Suma: ' + data.total + ' (hidden from leaderboard ≤0)' : 'Suma: ' + data.total);
     loadConfig(selectedGuild);
   } catch (err) { setStatus('bonusStatus', issuesText(err.data) || err.message, true); }
-  finally { setBusy('bonusSave', false, 'Adjust bonus'); }
+  finally { setBusy('bonusSave', false, 'Zmień bonus'); }
 };
 document.getElementById('bonusUser').onchange = async () => {
   const base = guildBase();
@@ -1459,7 +1474,7 @@ document.getElementById('bonusUser').onchange = async () => {
   if (!base || !/^\\d{17,20}$/.test(userId)) return;
   try {
     const data = await api(base + '/bonus/' + encodeURIComponent(userId));
-    document.getElementById('bonusPreview').textContent = 'Current: bonus ' + data.bonus + ', validated ' + data.validated + ', total ' + data.total;
+    document.getElementById('bonusPreview').textContent = 'Obecnie: bonus ' + data.bonus + ', zatwierdzone ' + data.validated + ', suma ' + data.total;
   } catch { document.getElementById('bonusPreview').textContent = 'No record yet.'; }
 };
 loadOverview();
@@ -1470,7 +1485,7 @@ loadSettings();
 </html>`;
 
     const loginPage = (error = ''): string => `<!doctype html>
-<html lang="en" data-bs-theme="dark">
+<html lang="pl" data-bs-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
