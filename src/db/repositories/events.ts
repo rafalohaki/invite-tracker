@@ -292,7 +292,7 @@ export class EventRepository {
     deleteEvent(guildId: string, eventId: string): number {
         return Number(
             this.db
-                .query("DELETE FROM Events WHERE guildId = ? AND id = ? AND status = 'scheduled'")
+                .query("DELETE FROM Events WHERE guildId = ? AND id = ? AND status IN ('scheduled', 'cancelled')")
                 .run(guildId, eventId).changes,
         );
     }
