@@ -136,7 +136,7 @@ bun run admin
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (166 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (167 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit

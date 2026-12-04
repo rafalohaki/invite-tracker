@@ -496,6 +496,18 @@ describe('admin panel API', () => {
         expect(data.config.locale).toBe('pl');
     });
 
+    test('settings page exposes known key picker', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const res = await protectedApp.fetch(
+            new Request('http://localhost/', { headers: { cookie: 'admin_session=secret' } }),
+        );
+        const html = await res.text();
+        expect(res.status).toBe(200);
+        expect(html).toContain('id="settingKey"');
+        expect(html).toContain('DISCORD_TOKEN — Discord bot token');
+        expect(html).toContain('CLIENT_ID — Discord application ID');
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {
