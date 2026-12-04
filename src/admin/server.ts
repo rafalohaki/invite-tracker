@@ -98,6 +98,16 @@ function getClientIp(req: Request): string {
     return 'local';
 }
 
+function sameOrigin(req: Request, url: URL): boolean {
+    const origin = req.headers.get('origin');
+    if (!origin) return true;
+    try {
+        return new URL(origin).origin === new URL(url).origin;
+    } catch {
+        return false;
+    }
+}
+
 function getCookie(req: Request, name: string): string | null {
     const header = req.headers.get('cookie');
     if (!header) return null;
@@ -369,6 +379,20 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     }
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
+        if (['POST', 'PUT', 'DELETE'].includes(req.method)) {
+            const origin = req.headers.get('origin');
+            if (options.token && origin && !sameOrigin(req, url)) {
+                return json({ error: 'invalid origin' }, 403);
+            }
+            const contentType = req.headers.get('content-type') ?? '';
+            if (
+                contentType &&
+                !contentType.includes('application/json') &&
+                !contentType.includes('x-www-form-urlencoded')
+            ) {
+                return json({ error: 'invalid content type' }, 415);
+            }
+        }
         if (!checkAuth(req, options.token)) {
             if (options.token) {
                 const authHeader = req.headers.get('authorization') ?? '';
@@ -1398,9 +1422,16 @@ loadSettings();
             }
             if (req.method === 'POST') {
                 const ip = getClientIp(req);
-                const now = Date.now();
-                pruneMap(loginAttempts, now);
-                const attempts = (loginAttempts.get(ip) ?? []).filter((t) => now - t < 60_000);
+                const origin = req.headers.get('origin');
+                if (options.token && origin) {
+                    const allowed = new URL(url).origin;
+                    if (origin !== allowed) {
+                        return json({ error: 'invalid origin' }, 403);
+                    }
+                }
+                const ipNow = Date.now();
+                pruneMap(loginAttempts, ipNow);
+                const attempts = (loginAttempts.get(ip) ?? []).filter((t) => ipNow - t < 60_000);
                 if (attempts.length >= 10) {
                     return new Response(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), {
                         status: 429,
@@ -1441,7 +1472,7 @@ loadSettings();
                         },
                     });
                 }
-                attempts.push(now);
+                attempts.push(ipNow);
                 loginAttempts.set(ip, attempts.slice(-10));
                 return new Response(loginPage('Nieprawidłowe hasło'), {
                     status: 401,
@@ -1513,8 +1544,8 @@ export function startAdminServer(options: AdminServerOptions = {}): void {
     if (!loopback && !token) {
         throw new Error('ADMIN_TOKEN is required when ADMIN_HOST is not loopback');
     }
-    if (!token) {
-        console.warn('[admin] ADMIN_TOKEN is not set; panel is unauthenticated on loopback');
+    if (!token && process.env['ADMIN_ALLOW_INSECURE'] !== '1') {
+        throw new Error('ADMIN_TOKEN is required unless ADMIN_ALLOW_INSECURE=1');
     }
     const dbPath = options.dbPath ?? envVars.ADMIN_DB_PATH ?? envVars.DATABASE_PATH ?? './invites.db';
     const db = createDb(dbPath);
