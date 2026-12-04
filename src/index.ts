@@ -22,17 +22,29 @@ const hasDiscordCredentials = Boolean(
         process.env['DISCORD_TOKEN'] !== 'admin-panel-placeholder' &&
         process.env['CLIENT_ID'] !== '000000000000000000',
 );
-if (!hasDiscordCredentials) {
+
+const adminToken = process.env['ADMIN_TOKEN'];
+const adminPortRaw = Number(process.env['SERVER_PORT'] ?? process.env['ADMIN_PORT'] ?? 3000);
+const adminPort = Number.isInteger(adminPortRaw) && adminPortRaw > 0 && adminPortRaw <= 65535 ? adminPortRaw : 3000;
+const adminHost = process.env['ADMIN_HOST'] ?? (adminToken ? '0.0.0.0' : '127.0.0.1');
+const adminDbPath = process.env['ADMIN_DB_PATH'] ?? process.env['DATABASE_PATH'] ?? './invites.db';
+const shouldStartAdmin = Boolean(adminToken) || Boolean(process.env['SERVER_PORT']);
+
+if (shouldStartAdmin) {
     const { startAdminServer } = await import('@/admin/server.ts');
-    const envPort = Number(process.env['SERVER_PORT'] ?? process.env['ADMIN_PORT'] ?? 3000);
-    const port = Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000;
-    const token = process.env['ADMIN_TOKEN'];
     startAdminServer({
-        port,
-        host: process.env['ADMIN_HOST'] ?? '127.0.0.1',
-        dbPath: process.env['ADMIN_DB_PATH'] ?? process.env['DATABASE_PATH'] ?? './invites.db',
-        ...(token ? { token } : {}),
+        port: adminPort,
+        host: adminHost,
+        dbPath: adminDbPath,
+        ...(adminToken ? { token: adminToken } : {}),
     });
+}
+
+if (!hasDiscordCredentials) {
+    if (!shouldStartAdmin) {
+        console.error('[Config] Missing DISCORD_TOKEN/CLIENT_ID and admin panel is disabled.');
+        process.exit(1);
+    }
     console.warn('[Config] Missing DISCORD_TOKEN/CLIENT_ID; admin panel is running for setup');
     await new Promise(() => {});
 }
