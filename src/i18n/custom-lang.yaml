@@ -1,6 +1,7 @@
 # Defines user-facing strings for the bot.
 # locale-lang in .env determines which set is primarily used:
 #   'en': Uses the 'en' section only.
+#   'pl': Polish. Uses 'custom' section (fallback to 'en' for missing keys).
 #   'custom': Uses the 'custom' section, falling back to 'en' if a key is missing in 'custom'.
 
 en: # Default English strings (MUST be present)

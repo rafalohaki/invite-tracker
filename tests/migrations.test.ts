@@ -40,6 +40,7 @@ describe('migrations', () => {
             '006_guild_config_extensions.sql',
             '007_invite_labels.sql',
             '008_app_settings.sql',
+            '009_locale_pl.sql',
         ]);
     });
 

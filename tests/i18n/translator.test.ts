@@ -40,4 +40,10 @@ describe('translator', () => {
         expect(out).toContain('Link Zaproszenia');
         expect(out).toContain('Krzysiek');
     });
+
+    it('serves Polish for the first-class pl locale', () => {
+        const out = t('invite.embed_title', { username: 'Krzysiek' }, 'pl');
+        expect(out).toContain('Link Zaproszenia');
+        expect(out).toContain('Krzysiek');
+    });
 });

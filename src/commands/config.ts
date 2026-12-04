@@ -23,7 +23,7 @@ const ConfigValueSchema = {
     validation_period_days: z.coerce.number().int().min(1).max(365),
     welcome_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
     welcome_template: z.string().min(1).max(1000),
-    locale: z.enum(['en', 'custom']),
+    locale: z.enum(['en', 'pl', 'custom']),
     anti_cheat_window_days: z.coerce.number().int().min(1).max(365),
     min_account_age_days: z.coerce.number().int().min(0).max(365),
     log_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),

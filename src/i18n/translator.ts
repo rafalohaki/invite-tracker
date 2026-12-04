@@ -8,6 +8,7 @@ import { logError, logWarn } from '@/utils/logger.ts';
 
 interface TranslationsFile {
     en?: Record<string, unknown>;
+    pl?: Record<string, unknown>;
     custom?: Record<string, unknown>;
 }
 
@@ -35,6 +36,9 @@ export function loadTranslations(): void {
             logWarn(`[Translator] Default 'en' section missing/invalid; fallback will be empty.`);
             translations.en = {};
         }
+        if (!translations.pl || typeof translations.pl !== 'object') {
+            translations.pl = translations.custom ?? {};
+        }
         if (!translations.custom || typeof translations.custom !== 'object') {
             logWarn(`[Translator] 'custom' section missing/invalid; LOCALE_LANG=custom will fall back to en.`);
             translations.custom = {};
@@ -42,7 +46,7 @@ export function loadTranslations(): void {
         loaded = true;
     } catch (err) {
         logError('[Translator] Failed to load custom-lang.yaml:', err);
-        translations = { en: {}, custom: {} };
+        translations = { en: {}, pl: {}, custom: {} };
         loaded = true;
     }
 }
@@ -80,7 +84,12 @@ export function t(
     if (!loaded) loadTranslations();
     const activeLocale: Locale = locale ?? env.LOCALE_LANG;
 
-    let raw = activeLocale === 'custom' ? lookup(translations.custom, key) : undefined;
+    let raw =
+        activeLocale === 'custom'
+            ? lookup(translations.custom, key)
+            : activeLocale === 'pl'
+              ? (lookup(translations.pl, key) ?? lookup(translations.custom, key))
+              : undefined;
     raw ??= lookup(translations.en, key);
 
     if (raw === undefined) {

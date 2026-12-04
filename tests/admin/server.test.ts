@@ -483,6 +483,19 @@ describe('admin panel API', () => {
         expect(proxied.status).toBe(302);
     });
 
+    test('accepts pl locale in guild config', async () => {
+        const res = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ locale: 'pl' }),
+            }),
+        );
+        expect(res.status).toBe(200);
+        const data = (await res.json()) as { config: { locale: string } };
+        expect(data.config.locale).toBe('pl');
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {

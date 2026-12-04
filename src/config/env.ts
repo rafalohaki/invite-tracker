@@ -26,7 +26,7 @@ const envSchema = z.object({
 
     DATABASE_PATH: z.string().default('./invites.db'),
 
-    LOCALE_LANG: z.enum(['en', 'custom']).default('en'),
+    LOCALE_LANG: z.enum(['en', 'pl', 'custom']).default('en'),
 
     VALIDATION_PERIOD_DAYS: z.coerce.number().int().min(0).max(365).default(7),
     VALIDATION_CHECK_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),

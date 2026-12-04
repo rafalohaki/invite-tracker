@@ -35,7 +35,7 @@ Behind the scenes:
 - **Invite labels (source tracking)** — label any invite code and the bot detects which code each join used (diffing use counts across *all* guild invites, not just bot-generated ones), records it in `JoinHistory`, and can auto-assign a role per label. Fake-flagged accounts never receive auto-roles.
 - **Live invite cache** — `InviteCreate`/`InviteDelete` gateway events keep the uses cache fresh and purge deleted bot invites from the DB immediately.
 - **Role rewards** — checked on every promotion to `validated` and on every `/bonus add`. Bulk `member.roles.add(array)` for rate-limit friendliness; hierarchy + permission check before every grant.
-- **i18n** — every user-facing string lives in `src/i18n/custom-lang.yaml` (English + Polish `custom` section). Global default via `LOCALE_LANG`; per-guild override via `/config set locale custom|en`.
+- **i18n** — every user-facing string lives in `src/i18n/custom-lang.yaml` (English + Polish `custom` section). Global default via `LOCALE_LANG`; per-guild override via `/config set locale en|pl|custom`.
 
 ## Requirements
 
@@ -69,7 +69,7 @@ bun run start             # or `bun run dev` for hot-reload
 | `ADMIN_IDS` | _(empty)_ | Comma-separated user IDs allowed to use `/check`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` \| `INFO` \| `WARN` \| `ERROR`. |
 | `DATABASE_PATH` | `./invites.db` | SQLite file path. In Docker: `/data/invites.db`. |
-| `LOCALE_LANG` | `en` | Default locale (`en` \| `custom`). |
+| `LOCALE_LANG` | `en` | Default locale (`en` \| `pl` \| `custom`). |
 | `VALIDATION_PERIOD_DAYS` | `7` | How long a user must stay to count as a validated invite. |
 | `VALIDATION_CHECK_INTERVAL_MINUTES` | `60` | Validation task cadence. |
 | `ANTI_CHEAT_WINDOW_DAYS` | `30` | Rejoin window for anti-cheat. Set to `0` to disable. |
@@ -136,7 +136,7 @@ bun run admin
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (164 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (166 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit

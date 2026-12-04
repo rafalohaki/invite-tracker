@@ -22,7 +22,7 @@ export interface TrackedJoinRow {
     updatedAt: string;
 }
 
-export type Locale = 'en' | 'custom';
+export type Locale = 'en' | 'pl' | 'custom';
 
 export interface GuildConfigRow {
     guildId: string;

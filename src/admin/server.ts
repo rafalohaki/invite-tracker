@@ -45,7 +45,7 @@ const ConfigUpdateSchema = z
             .nullable()
             .optional(),
         welcome_template: z.string().min(1).max(1000).nullable().optional(),
-        locale: z.enum(['en', 'custom']).nullable().optional(),
+        locale: z.enum(['en', 'pl', 'custom']).nullable().optional(),
         anti_cheat_window_days: z.union([z.literal(null), z.coerce.number().int().min(0).max(365)]).optional(),
         min_account_age_days: z.union([z.literal(null), z.coerce.number().int().min(0).max(365)]).optional(),
         log_channel_id: z
@@ -147,7 +147,10 @@ function readGuildConfig(db: Database, guildId: string) {
         validation_period_days: num('VALIDATION_PERIOD_DAYS', 7),
         welcome_channel_id: null as string | null,
         welcome_template: null as string | null,
-        locale: (text('LOCALE_LANG', 'en') === 'custom' ? 'custom' : 'en') as 'en' | 'custom',
+        locale: (['pl', 'custom'].includes(text('LOCALE_LANG', 'en')) ? text('LOCALE_LANG', 'en') : 'en') as
+            | 'en'
+            | 'pl'
+            | 'custom',
         anti_cheat_window_days: num('ANTI_CHEAT_WINDOW_DAYS', 30),
         min_account_age_days: num('MIN_ACCOUNT_AGE_DAYS', 0),
         log_channel_id: null as string | null,
@@ -881,6 +884,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
                 <label class="form-label" for="locale">Locale</label>
                 <select class="form-select" id="locale" name="locale">
                   <option value="en">en</option>
+                  <option value="pl">pl</option>
                   <option value="custom">custom</option>
                 </select>
               </div>
