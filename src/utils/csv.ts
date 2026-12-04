@@ -4,10 +4,11 @@
  */
 export function csvEscape(value: string | number | null | undefined): string {
     const s = value === null || value === undefined ? '' : String(value);
-    if (/[",\r\n]/.test(s)) {
-        return `"${s.replaceAll('"', '""')}"`;
+    const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+    if (/[",\r\n]/.test(safe)) {
+        return `"${safe.replaceAll('"', '""')}"`;
     }
-    return s;
+    return safe;
 }
 
 export function toCsv(headers: readonly string[], rows: readonly (string | number | null | undefined)[][]): string {

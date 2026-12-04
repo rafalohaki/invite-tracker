@@ -236,6 +236,64 @@ describe('admin panel API', () => {
         expect(bad.status).toBe(400);
     });
 
+    test('label validation rejects slash codes and bad delete codes', async () => {
+        const slash = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ inviteCode: 'a/b', label: 'X' }),
+            }),
+        );
+        expect(slash.status).toBe(400);
+
+        const badDelete = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels/%20', { method: 'DELETE' }),
+        );
+        expect(badDelete.status).toBe(400);
+    });
+
+    test('reward delete rejects non-canonical threshold', async () => {
+        const res = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/role-rewards/5.0', { method: 'DELETE' }),
+        );
+        expect(res.status).toBe(400);
+    });
+
+    test('protected write endpoints require auth', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const noAuth = await protectedApp.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ inviteCode: 'abc123', label: 'X' }),
+            }),
+        );
+        expect(noAuth.status).toBe(401);
+
+        const noAuthReward = await protectedApp.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/role-rewards', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ threshold: 5, roleId: '123456789012345679' }),
+            }),
+        );
+        expect(noAuthReward.status).toBe(401);
+
+        const noAuthBonus = await protectedApp.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId: '123456789012345681', delta: 1 }),
+            }),
+        );
+        expect(noAuthBonus.status).toBe(401);
+
+        const noAuthExport = await protectedApp.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/export?type=leaderboard'),
+        );
+        expect(noAuthExport.status).toBe(401);
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {

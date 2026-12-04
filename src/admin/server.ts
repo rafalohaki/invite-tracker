@@ -475,6 +475,24 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             }
             const parsed = LabelUpsertSchema.safeParse(body);
             if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const rawCode = parsed.data.inviteCode.trim();
+            const lowered = rawCode.toLowerCase();
+            let stripped = rawCode;
+            for (const prefix of [
+                'https://discord.gg/',
+                'http://discord.gg/',
+                'discord.gg/',
+                'https://discord.com/invite/',
+                'https://discordapp.com/invite/',
+            ]) {
+                if (lowered.startsWith(prefix)) {
+                    stripped = rawCode.slice(prefix.length);
+                    break;
+                }
+            }
+            if (/[?#\s/]/.test(stripped)) {
+                return json({ error: 'validation', message: 'invalid invite code' }, 400);
+            }
             const code = normalizeAdminInviteCode(parsed.data.inviteCode);
             if (!/^[A-Za-z0-9-_]{2,32}$/.test(code)) {
                 return json({ error: 'validation', message: 'invalid invite code' }, 400);
@@ -495,6 +513,9 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 return json({ error: 'invalid id' }, 400);
             }
             if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (!/^[A-Za-z0-9-_]{2,32}$/.test(code)) {
+                return json({ error: 'validation', message: 'invalid invite code' }, 400);
+            }
             const changes = repos.inviteLabels.remove(guildId, code);
             if (changes === 0) return json({ error: 'not found' }, 404);
             return json({ deleted: true, guildId, inviteCode: code });
@@ -520,8 +541,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
             try {
                 repos.roleRewards.add(guildId, parsed.data.threshold, parsed.data.roleId);
-            } catch {
-                return json({ error: 'duplicate threshold' }, 409);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (/UNIQUE|unique|constraint/i.test(message)) {
+                    return json({ error: 'duplicate threshold' }, 409);
+                }
+                throw error;
             }
             return json({ guildId, threshold: parsed.data.threshold, roleId: parsed.data.roleId }, 201);
         }
@@ -535,8 +560,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 return json({ error: 'invalid guild id' }, 400);
             }
             if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
-            const threshold = Number(rewardDeleteMatch[2]);
-            if (!Number.isInteger(threshold) || threshold < 1) return json({ error: 'invalid threshold' }, 400);
+            const rawThreshold = rewardDeleteMatch[2];
+            if (!/^\d+$/.test(rawThreshold)) return json({ error: 'invalid threshold' }, 400);
+            const threshold = Number(rawThreshold);
+            if (!Number.isInteger(threshold) || threshold < 1 || threshold > 1000000) {
+                return json({ error: 'invalid threshold' }, 400);
+            }
             const changes = repos.roleRewards.removeByThreshold(guildId, threshold);
             if (changes === 0) return json({ error: 'not found' }, 404);
             return json({ deleted: true, guildId, threshold });
@@ -730,6 +759,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <a class="nav-link" href="#guilds">Guilds</a>
     <a class="nav-link" href="#config">Config</a>
     <a class="nav-link" href="#guild-data">Guild data</a>
+    <a class="nav-link" href="#manage">Manage</a>
     <a class="nav-link" href="#settings">Settings</a>
   </nav>
 
@@ -836,7 +866,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
 
   <section id="guild-data" data-section class="card mt-4">
     <div class="card-body">
-      <div class="d-flex justify-content-between align-items-center mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <h2 class="h5 card-title mb-0">Guild data</h2>
         <div class="d-flex gap-2">
           <a id="exportLeaderboard" class="btn btn-sm btn-outline-secondary" href="#">CSV leaderboard</a>
@@ -856,8 +886,11 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
         <div class="col-md-4">
           <h3 class="h6">Invite label</h3>
           <form id="labelForm" class="d-grid gap-2">
+            <label class="visually-hidden" for="labelCode">Invite code</label>
             <input id="labelCode" class="form-control form-control-sm" placeholder="invite code" />
+            <label class="visually-hidden" for="labelText">Label</label>
             <input id="labelText" class="form-control form-control-sm" placeholder="label (1-50)" maxlength="50" />
+            <label class="visually-hidden" for="labelRole">Auto role id</label>
             <input id="labelRole" class="form-control form-control-sm" placeholder="auto role id (optional)" />
             <div class="d-flex gap-2">
               <button class="btn btn-sm btn-primary" type="submit">Save label</button>
@@ -869,7 +902,9 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
         <div class="col-md-4">
           <h3 class="h6">Role reward</h3>
           <form id="rewardForm" class="d-grid gap-2">
+            <label class="visually-hidden" for="rewardThreshold">Threshold</label>
             <input id="rewardThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" placeholder="threshold" />
+            <label class="visually-hidden" for="rewardRole">Role id</label>
             <input id="rewardRole" class="form-control form-control-sm" placeholder="role id" />
             <div class="d-flex gap-2">
               <button class="btn btn-sm btn-primary" type="submit">Add reward</button>
@@ -881,7 +916,9 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
         <div class="col-md-4">
           <h3 class="h6">Bonus invites</h3>
           <form id="bonusForm" class="d-grid gap-2">
+            <label class="visually-hidden" for="bonusUser">User id</label>
             <input id="bonusUser" class="form-control form-control-sm" placeholder="user id" />
+            <label class="visually-hidden" for="bonusDelta">Delta</label>
             <input id="bonusDelta" class="form-control form-control-sm" type="number" min="-10000" max="10000" placeholder="delta (≠0)" />
             <button class="btn btn-sm btn-primary" type="submit">Adjust bonus</button>
           </form>
