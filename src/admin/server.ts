@@ -232,10 +232,7 @@ function csvResponse(filename: string, csv: string): Response {
 }
 
 function maskSetting(key: string, value: string): string {
-    if (/TOKEN|SECRET|PASSWORD|KEY/i.test(key)) {
-        if (value.length <= 4) return '****';
-        return `${'*'.repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`;
-    }
+    if (/TOKEN|SECRET|PASSWORD|KEY/i.test(key)) return '********';
     return value;
 }
 
@@ -841,6 +838,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .guild-item { cursor: pointer; }
 #guildList { max-height: 16rem; overflow: auto; }
+#settingsList table { min-width: 32rem; }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -891,7 +889,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   </section>
 
   <div class="row g-4">
-    <div class="col-lg-7">
+    <div class="col-lg-6">
       <section id="config" data-section class="card h-100">
         <div class="card-body">
           <h2 class="h5 card-title">Config</h2>
@@ -940,7 +938,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       </section>
     </div>
 
-    <div class="col-lg-5">
+    <div class="col-lg-6">
       <section id="settings" data-section class="card h-100">
         <div class="card-body">
           <h2 class="h5 card-title">Global settings</h2>
@@ -1080,7 +1078,7 @@ function issuesText(data) {
 function formatTime(value) {
   if (!value) return '—';
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 }
 function statCard(label, value) {
   const col = el('div', 'col');
@@ -1243,17 +1241,23 @@ function renderSettings(settings) {
     container.appendChild(el('p', 'text-body-secondary mb-0', 'No database overrides. Environment defaults apply.'));
     return;
   }
-  const table = el('table', 'table table-sm align-middle mb-0');
+  const table = el('table', 'table table-sm table-hover align-middle mb-0');
   const thead = el('thead'); const tr = el('tr');
-  ['Key','Value','Updated',''].forEach((h) => tr.appendChild(el('th', '', h)));
+  ['Key','Value','Updated',''].forEach((h) => {
+    const th = el('th', '', h);
+    th.scope = 'col';
+    tr.appendChild(th);
+  });
   thead.appendChild(tr); table.appendChild(thead);
   const tbody = el('tbody');
   settings.forEach((s) => {
     const row = el('tr');
-    row.appendChild(el('td', 'font-monospace text-break', s.key));
+    const keyCell = el('td', 'font-monospace text-nowrap', s.key);
+    keyCell.title = s.key;
+    row.appendChild(keyCell);
     row.appendChild(el('td', 'text-break', s.value));
-    row.appendChild(el('td', 'text-body-secondary small', formatTime(s.updatedAt)));
-    const action = el('td');
+    row.appendChild(el('td', 'text-body-secondary small text-nowrap', formatTime(s.updatedAt)));
+    const action = el('td', 'text-end');
     const btn = el('button', 'btn btn-sm btn-outline-danger', 'Delete');
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Delete ' + s.key);

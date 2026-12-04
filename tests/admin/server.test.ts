@@ -100,7 +100,7 @@ describe('admin panel API', () => {
         const data = (await list.json()) as { settings: Array<{ key: string; value: string }> };
         expect(data.settings).toHaveLength(1);
         expect(data.settings[0]?.key).toBe('DISCORD_TOKEN');
-        expect(data.settings[0]?.value.endsWith('oken')).toBe(true);
+        expect(data.settings[0]?.value).toBe('********');
         expect(data.settings[0]?.value).not.toBe('super-secret-token');
 
         const del = await app.fetch(new Request('http://localhost/api/settings/DISCORD_TOKEN', { method: 'DELETE' }));
