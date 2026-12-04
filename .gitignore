@@ -17,3 +17,6 @@ dist
 coverage
 .bun
 .DS_Store
+
+# Local SDD ledger/worktree metadata
+.superpowers/
