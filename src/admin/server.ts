@@ -33,6 +33,7 @@ const BOOTSTRAP_CSS = new URL('../../node_modules/bootstrap/dist/css/bootstrap.m
 
 export interface AdminAppOptions {
     token?: string;
+    clientIp?: (req: Request) => string;
 }
 
 const ConfigUpdateSchema = z
@@ -102,7 +103,7 @@ function sameOrigin(req: Request, url: URL): boolean {
     const origin = req.headers.get('origin');
     if (!origin) return true;
     try {
-        return new URL(origin).origin === new URL(url).origin;
+        return new URL(origin).host === new URL(url).host;
     } catch {
         return false;
     }
@@ -345,6 +346,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const repos = createRepositories(db);
     const loginAttempts = new Map<string, number[]>();
     const bearerFailures = new Map<string, number[]>();
+    const clientIp = options.clientIp ?? ((req: Request) => getClientIp(req));
 
     function pruneMap(bucket: Map<string, number[]>, now: number): void {
         if (bucket.size < 1000) return;
@@ -358,7 +360,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
     function checkAuthRateLimit(req: Request): boolean {
         if (!options.token) return false;
-        const key = `${getClientIp(req)}`;
+        const key = `${clientIp(req)}`;
         const now = Date.now();
         pruneMap(bearerFailures, now);
         const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
@@ -367,7 +369,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     }
 
     function recordAuthFailure(req: Request): void {
-        const key = `${getClientIp(req)}`;
+        const key = `${clientIp(req)}`;
         const now = Date.now();
         const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
         attempts.push(now);
@@ -375,7 +377,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     }
 
     function clearAuthFailures(req: Request): void {
-        bearerFailures.delete(`${getClientIp(req)}`);
+        bearerFailures.delete(`${clientIp(req)}`);
     }
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
@@ -1421,7 +1423,7 @@ loadSettings();
                 });
             }
             if (req.method === 'POST') {
-                const ip = getClientIp(req);
+                const ip = clientIp(req);
                 const origin = req.headers.get('origin');
                 if (options.token && origin) {
                     const allowed = new URL(url).origin;
@@ -1561,8 +1563,12 @@ export function startAdminServer(options: AdminServerOptions = {}): void {
             }
         }
     }
-    const app = createAdminApp(db, token ? { token } : {});
-    Bun.serve({ port, hostname: host, fetch: app.fetch, maxRequestBodySize: 1_000_000 });
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    const app = createAdminApp(db, {
+        ...(token ? { token } : {}),
+        clientIp: (req) => server?.requestIP(req)?.address ?? 'local',
+    });
+    server = Bun.serve({ port, hostname: host, fetch: app.fetch, maxRequestBodySize: 1_000_000 });
     console.log(`Admin panel listening on http://${host}:${port}`);
 }
 

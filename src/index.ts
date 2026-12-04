@@ -29,8 +29,8 @@ if (!hasDiscordCredentials) {
     const token = process.env['ADMIN_TOKEN'];
     startAdminServer({
         port,
-        host: token ? '0.0.0.0' : '127.0.0.1',
-        dbPath: process.env['DATABASE_PATH'] ?? './invites.db',
+        host: process.env['ADMIN_HOST'] ?? '127.0.0.1',
+        dbPath: process.env['ADMIN_DB_PATH'] ?? process.env['DATABASE_PATH'] ?? './invites.db',
         ...(token ? { token } : {}),
     });
     console.warn('[Config] Missing DISCORD_TOKEN/CLIENT_ID; admin panel is running for setup');

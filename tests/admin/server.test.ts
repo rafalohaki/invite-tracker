@@ -371,6 +371,97 @@ describe('admin panel API', () => {
         expect(get.total).toBe(20000);
     });
 
+    test('session cookie flags', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const login = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'token=secret',
+            }),
+        );
+        const cookie = login.headers.get('set-cookie') ?? '';
+        expect(cookie).toContain('HttpOnly');
+        expect(cookie).toContain('SameSite=Strict');
+        expect(cookie).toContain('Path=/');
+        expect(cookie).toContain('Max-Age=86400');
+        expect(cookie).not.toContain('Secure');
+
+        const secureLogin = await protectedApp.fetch(
+            new Request('https://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'token=secret',
+            }),
+        );
+        expect(secureLogin.headers.get('set-cookie') ?? '').toContain('Secure');
+    });
+
+    test('CSRF origin and content-type guard', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const body = JSON.stringify({ key: 'LOG_LEVEL', value: 'INFO' });
+        const evil = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', {
+                method: 'PUT',
+                headers: {
+                    cookie: 'admin_session=secret',
+                    origin: 'https://evil.example',
+                    'content-type': 'application/json',
+                },
+                body,
+            }),
+        );
+        expect(evil.status).toBe(403);
+
+        const same = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', {
+                method: 'PUT',
+                headers: {
+                    cookie: 'admin_session=secret',
+                    origin: 'https://localhost',
+                    'content-type': 'application/json',
+                },
+                body,
+            }),
+        );
+        expect(same.status).toBe(200);
+
+        const textPlain = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', {
+                method: 'PUT',
+                headers: { cookie: 'admin_session=secret', 'content-type': 'text/plain' },
+                body,
+            }),
+        );
+        expect(textPlain.status).toBe(415);
+    });
+
+    test('health reports DB failure', async () => {
+        const db = createTestDb();
+        const healthApp = createAdminApp(db);
+        db.close();
+        const res = await healthApp.fetch(new Request('http://localhost/api/health'));
+        expect(res.status).toBe(503);
+        expect(((await res.json()) as { ok: boolean }).ok).toBe(false);
+    });
+
+    test('protected GET routes require auth', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const paths = [
+            '/api/health',
+            '/api/overview',
+            '/api/settings',
+            '/api/guilds',
+            '/api/guilds/123456789012345678',
+            '/api/guilds/123456789012345678/labels',
+            '/api/guilds/123456789012345678/bonus/123456789012345681',
+        ];
+        for (const path of paths) {
+            const res = await protectedApp.fetch(new Request(`http://localhost${path}`));
+            expect(res.status).toBe(401);
+        }
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {
