@@ -1279,7 +1279,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
-<body>
+<body data-bs-spy="scroll" data-bs-target="#sectionNav" data-bs-root-margin="0px 0px -70%" tabindex="0">
 <nav class="navbar bg-body-tertiary border-bottom mb-4">
   <div class="container">
     <span class="navbar-brand mb-0 h1">Invite Tracker Admin</span>
@@ -1289,16 +1289,31 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     </div>
   </div>
 </nav>
-<main class="container pb-5">
-  <nav class="nav nav-pills flex-wrap gap-2 mb-4" aria-label="Sekcje">
-    <a class="nav-link" href="#overview">Podsumowanie</a>
-    <a class="nav-link" href="#guilds">Serwery</a>
-    <a class="nav-link" href="#config">Konfiguracja</a>
-    <a class="nav-link" href="#guild-data">Dane serwera</a>
-    <a class="nav-link" href="#manage">Zarządzanie</a>
-    <a class="nav-link" href="#events">Eventy</a>
-    <a class="nav-link" href="#settings">Ustawienia</a>
-  </nav>
+<main class="container-xxl pb-5">
+  <div class="row g-4">
+    <aside class="col-lg-3 col-xl-2">
+      <div class="position-sticky" style="top: 1rem">
+        <div class="card shadow-sm">
+          <div class="card-body p-2">
+            <div class="text-uppercase small text-body-secondary fw-semibold px-2 mb-2">Nawigacja</div>
+            <nav id="sectionNav" class="nav flex-column gap-1" aria-label="Sekcje">
+              <a class="nav-link rounded" href="#overview">Podsumowanie</a>
+              <a class="nav-link rounded" href="#guilds">Serwery</a>
+              <a class="nav-link rounded" href="#config">Konfiguracja</a>
+              <a class="nav-link rounded" href="#settings">Ustawienia</a>
+              <a class="nav-link rounded" href="#guild-data">Dane serwera</a>
+              <a class="nav-link rounded" href="#manage">Zarządzanie</a>
+              <a class="nav-link rounded" href="#events">Eventy</a>
+            </nav>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div class="col-lg-9 col-xl-10">
+      <div class="alert alert-secondary d-flex flex-wrap justify-content-between align-items-center gap-2" role="status">
+        <span><span class="text-body-secondary">Aktywny serwer:</span> <strong id="currentGuildBannerValue">—</strong></span>
+        <span class="badge text-bg-secondary" id="currentGuildBannerHint">wybierz z listy</span>
+      </div>
 
   <div class="alert alert-info" role="note">
     <strong>Jak zacząć:</strong> wybierz serwer w sekcji <strong>Serwery</strong>, uzupełnij <strong>Konfigurację</strong>, a na końcu zapisz.
@@ -1308,7 +1323,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   <section id="overview" data-section class="card mb-4">
     <div class="card-body">
       <div class="d-flex justify-content-between align-items-center mb-3">
-        <h2 class="h5 card-title mb-0">Podsumowanie</h2>
+        <div><h2 class="h5 card-title mb-0">Podsumowanie</h2><div class="small text-body-secondary">Statystyki bota i bazy.</div></div>
         <button id="refreshOverview" class="btn btn-sm btn-outline-secondary" type="button">Odśwież</button>
       </div>
       <div id="overviewStats" class="row row-cols-2 row-cols-md-4 g-3" aria-live="polite"></div>
@@ -1319,6 +1334,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   <section id="guilds" data-section class="card mb-4">
     <div class="card-body">
       <h2 class="h5 card-title">Serwery</h2>
+      <p class="small text-body-secondary">Wybierz serwer, którym chcesz zarządzać.</p>
       <input id="guildFilter" class="form-control mb-3" placeholder="Filtruj serwery…" aria-label="Filtruj serwery" />
       <div id="guildList" class="list-group mb-3" aria-live="polite"></div>
       <div id="guildsStatus" class="form-text" role="status"></div>
@@ -1339,6 +1355,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       <section id="config" data-section class="card h-100">
         <div class="card-body">
           <h2 class="h5 card-title">Konfiguracja</h2>
+          <p class="small text-body-secondary">Ustawienia dla wybranego serwera.</p>
           <form id="configForm">
             <fieldset id="configFields" class="row g-3" disabled>
               <div class="col-md-6">
@@ -1395,6 +1412,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       <section id="settings" data-section class="card h-100">
         <div class="card-body">
           <h2 class="h5 card-title">Ustawienia globalne</h2>
+          <p class="small text-body-secondary">Tokeny i domyślne wartości bota.</p>
           <div id="settingsList" class="table-responsive mb-3"></div>
           <form id="settingForm" class="row g-2">
             <div class="col-12 col-sm-5">
@@ -1424,7 +1442,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   <section id="guild-data" data-section class="card mt-4">
     <div class="card-body">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-        <h2 class="h5 card-title mb-0">Dane serwera</h2>
+        <div><h2 class="h5 card-title mb-0">Dane serwera</h2><div class="small text-body-secondary">Rankingi, zaproszenia i historia.</div></div>
         <div class="d-flex gap-2">
           <a id="exportLeaderboard" class="btn btn-sm btn-outline-secondary" href="#">CSV leaderboard</a>
           <a id="exportJoins" class="btn btn-sm btn-outline-secondary" href="#">CSV joins</a>
@@ -1439,6 +1457,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
   <section id="manage" data-section class="card mt-4">
     <div class="card-body">
       <h2 class="h5 card-title">Zarządzanie serwerem</h2>
+      <p class="small text-body-secondary">Etykiety, role i bonusowe zaproszenia.</p>
       <div class="row g-4">
         <div class="col-md-4">
           <h3 class="h6">Etykieta zaproszenia</h3>
@@ -1496,7 +1515,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <div class="card-body">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <div>
-          <h2 class="h5 card-title mb-0">Eventy</h2>
+          <div><h2 class="h5 card-title mb-0">Eventy</h2><div class="small text-body-secondary">Konkursy, progi i serie miesięczne.</div></div>
           <div id="eventsGuild" class="small text-body-secondary">Wybierz serwer.</div>
         </div>
         <div class="d-flex gap-2">
@@ -1547,6 +1566,9 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       <div id="eventDetail" class="mt-4" hidden></div>
     </div>
   </section>
+
+    </div>
+  </div>
 
   <div class="modal fade" id="eventDialog" tabindex="-1" aria-labelledby="eventDialogTitle" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">

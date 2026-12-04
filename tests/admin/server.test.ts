@@ -519,6 +519,8 @@ describe('admin panel API', () => {
         expect(html).toContain('id="eventsList"');
         expect(html).toContain('id="toastContainer"');
         expect(html).toContain('id="themeToggle"');
+        expect(html).toContain('id="sectionNav"');
+        expect(html).toContain('id="currentGuildBannerValue"');
     });
 
     test('creates, reads, partially updates and deletes guild config', async () => {
