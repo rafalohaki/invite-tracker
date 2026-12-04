@@ -13,11 +13,7 @@ export interface EventRankingResult {
     qualifiers: EventRankingEntry[];
 }
 
-export function getEventRanking(
-    repo: EventRepository,
-    guildId: string,
-    eventId: string,
-): EventRankingResult | null {
+export function getEventRanking(repo: EventRepository, guildId: string, eventId: string): EventRankingResult | null {
     const event = repo.getEvent(guildId, eventId);
     if (!event) return null;
 
