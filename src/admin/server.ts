@@ -71,10 +71,21 @@ function unauthorized(): Response {
     return json({ error: 'unauthorized' }, 401);
 }
 
+function getCookie(req: Request, name: string): string | null {
+    const header = req.headers.get('cookie');
+    if (!header) return null;
+    for (const part of header.split(';')) {
+        const [key, ...rest] = part.trim().split('=');
+        if (key === name) return decodeURIComponent(rest.join('='));
+    }
+    return null;
+}
+
 function checkAuth(req: Request, token: string | undefined): boolean {
     if (!token) return true;
     const header = req.headers.get('authorization') ?? '';
-    return header === `Bearer ${token}`;
+    if (header === `Bearer ${token}`) return true;
+    return getCookie(req, 'admin_session') === token;
 }
 
 function readGuildConfig(db: Database, guildId: string) {
@@ -411,18 +422,12 @@ pre.json { max-height: 420px; overflow: auto; background: var(--bs-tertiary-bg);
 </head>
 <body>
 <nav class="navbar bg-body-tertiary border-bottom mb-4">
-  <div class="container"><span class="navbar-brand mb-0 h1">Invite Tracker Admin</span></div>
+  <div class="container">
+    <span class="navbar-brand mb-0 h1">Invite Tracker Admin</span>
+    <form method="post" action="/logout"><button class="btn btn-sm btn-outline-secondary" type="submit">Logout</button></form>
+  </div>
 </nav>
 <main class="container pb-5">
-  <div class="card mb-4">
-    <div class="card-body">
-      <h2 class="h5 card-title">Auth</h2>
-      <label class="form-label" for="token">Bearer token</label>
-      <input id="token" class="form-control" type="password" placeholder="ADMIN_TOKEN" />
-      <div class="form-text">Stored in browser localStorage.</div>
-    </div>
-  </div>
-
   <div class="row g-4">
     <div class="col-lg-6">
       <div class="card h-100">
@@ -511,14 +516,8 @@ pre.json { max-height: 420px; overflow: auto; background: var(--bs-tertiary-bg);
   </div>
 </main>
 <script>
-const tokenInput = document.getElementById('token');
-tokenInput.value = localStorage.getItem('adminToken') || '';
-tokenInput.addEventListener('change', () => localStorage.setItem('adminToken', tokenInput.value));
 function headers() {
-  const h = { 'content-type': 'application/json' };
-  const t = localStorage.getItem('adminToken');
-  if (t) h.authorization = 'Bearer ' + t;
-  return h;
+  return { 'content-type': 'application/json' };
 }
 let currentGuild = null;
 let loadedConfig = {};
@@ -642,6 +641,31 @@ loadGuilds();
 </body>
 </html>`;
 
+    const loginPage = (error = ''): string => `<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Invite Tracker Admin — Login</title>
+<link rel="stylesheet" href="/assets/bootstrap.min.css" />
+</head>
+<body class="bg-body-tertiary">
+<main class="container py-5" style="max-width: 420px">
+  <div class="card shadow-sm">
+    <div class="card-body">
+      <h1 class="h4 card-title mb-3">Invite Tracker Admin</h1>
+      ${error ? `<div class="alert alert-danger py-2">${error}</div>` : ''}
+      <form method="post" action="/login">
+        <label class="form-label" for="token">Hasło panelu</label>
+        <input class="form-control mb-3" id="token" name="token" type="password" autofocus required />
+        <button class="btn btn-primary w-100" type="submit">Zaloguj</button>
+      </form>
+    </div>
+  </div>
+</main>
+</body>
+</html>`;
+
     async function fetchHandler(req: Request): Promise<Response> {
         const url = new URL(req.url);
         if (url.pathname === '/assets/bootstrap.min.css') {
@@ -652,7 +676,58 @@ loadGuilds();
                 },
             });
         }
+        if (url.pathname === '/login') {
+            if (req.method === 'GET') {
+                if (checkAuth(req, options.token)) {
+                    return Response.redirect(new URL('/', url).toString(), 302);
+                }
+                return new Response(loginPage(), {
+                    headers: {
+                        'content-type': 'text/html; charset=utf-8',
+                        'cache-control': 'no-store',
+                        'x-content-type-options': 'nosniff',
+                        'x-frame-options': 'DENY',
+                        'referrer-policy': 'no-referrer',
+                    },
+                });
+            }
+            if (req.method === 'POST') {
+                const form = await req.formData();
+                const submitted = String(form.get('token') ?? '');
+                if (!options.token || submitted === options.token) {
+                    return new Response(null, {
+                        status: 302,
+                        headers: {
+                            location: '/',
+                            'set-cookie': `admin_session=${encodeURIComponent(options.token ?? '')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
+                        },
+                    });
+                }
+                return new Response(loginPage('Nieprawidłowe hasło'), {
+                    status: 401,
+                    headers: {
+                        'content-type': 'text/html; charset=utf-8',
+                        'cache-control': 'no-store',
+                        'x-content-type-options': 'nosniff',
+                        'x-frame-options': 'DENY',
+                        'referrer-policy': 'no-referrer',
+                    },
+                });
+            }
+        }
+        if (url.pathname === '/logout' && req.method === 'POST') {
+            return new Response(null, {
+                status: 302,
+                headers: {
+                    location: '/login',
+                    'set-cookie': 'admin_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+                },
+            });
+        }
         if (url.pathname === '/' || url.pathname === '/index.html') {
+            if (!checkAuth(req, options.token)) {
+                return Response.redirect(new URL('/login', url).toString(), 302);
+            }
             return new Response(html, {
                 headers: {
                     'content-type': 'text/html; charset=utf-8',

@@ -29,6 +29,41 @@ describe('admin panel API', () => {
         expect(res.status).toBe(200);
     });
 
+    test('redirects HTML to login and accepts session cookie', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const root = await protectedApp.fetch(new Request('http://localhost/'));
+        expect(root.status).toBe(302);
+        expect(root.headers.get('location')).toBe('http://localhost/login');
+
+        const login = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'token=secret',
+            }),
+        );
+        expect(login.status).toBe(302);
+        const cookie = login.headers.get('set-cookie') ?? '';
+        expect(cookie).toContain('admin_session=secret');
+
+        const api = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', { headers: { cookie: 'admin_session=secret' } }),
+        );
+        expect(api.status).toBe(200);
+    });
+
+    test('rejects wrong login password', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const res = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'token=wrong',
+            }),
+        );
+        expect(res.status).toBe(401);
+    });
+
     test('settings CRUD round-trip', async () => {
         const put = await app.fetch(
             new Request('http://localhost/api/settings', {
