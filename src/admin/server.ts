@@ -1920,6 +1920,293 @@ document.getElementById('bonusUser').onchange = async () => {
     document.getElementById('bonusPreview').textContent = 'Obecnie: bonus ' + data.bonus + ', zatwierdzone ' + data.validated + ', suma ' + data.total;
   } catch { document.getElementById('bonusPreview').textContent = 'No record yet.'; }
 };
+const EVENT_TYPES = { contest: 'Konkurs', milestone: 'Kamień milowy', custom: 'Własny' };
+const EVENT_STATUS = {
+  scheduled: ['Zaplanowany', 'text-bg-secondary'],
+  active: ['Aktywny', 'text-bg-success'],
+  ended: ['Zakończony', 'text-bg-dark'],
+  cancelled: ['Anulowany', 'text-bg-warning'],
+};
+const AWARD_STATUS = {
+  pending: ['Oczekuje', 'text-bg-secondary'],
+  granted: ['Przyznano', 'text-bg-success'],
+  failed: ['Błąd', 'text-bg-danger'],
+  revoked: ['Cofnięto', 'text-bg-warning'],
+};
+const SNOWFLAKE = /^\d{17,20}$/;
+let eventsCache = new Map();
+let eventsSeq = 0;
+let selectedEventId = null;
+let editingEventId = null;
+
+function eventBadge(map, value) {
+  const pair = map[value] || [value || '—', 'text-bg-light'];
+  return el('span', 'badge ' + pair[1], pair[0]);
+}
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16);
+}
+function fromLocalInput(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+function eventRule(ev) {
+  if (ev.type === 'contest') return 'Top ' + (ev.topN == null ? '—' : ev.topN);
+  if (ev.type === 'milestone') return '≥ ' + (ev.threshold == null ? '—' : ev.threshold);
+  return 'Ręcznie';
+}
+function eventReward(ev) {
+  const parts = [];
+  if (ev.rewardRoleId) parts.push('rola ' + ev.rewardRoleId);
+  if (ev.rewardBonusInvites) parts.push('+' + ev.rewardBonusInvites + ' bonus');
+  return parts.join(' + ') || '—';
+}
+function eventTable(headers, rows) {
+  const wrap = el('div', 'table-responsive');
+  const table = el('table', 'table table-sm table-hover align-middle mb-0');
+  const thead = el('thead'); const tr = el('tr');
+  headers.forEach((h) => { const th = el('th', '', h); th.scope = 'col'; tr.appendChild(th); });
+  thead.appendChild(tr); table.appendChild(thead);
+  const tbody = el('tbody');
+  rows.forEach((cells) => {
+    const row = el('tr');
+    cells.forEach((cell) => {
+      const td = el('td');
+      if (cell instanceof Node) td.appendChild(cell); else td.textContent = cell == null ? '—' : String(cell);
+      row.appendChild(td);
+    });
+    tbody.appendChild(row);
+  });
+  table.appendChild(tbody); wrap.appendChild(table); return wrap;
+}
+function eventButton(ev, action, label, style) {
+  const button = el('button', 'btn btn-sm ' + style, label);
+  button.type = 'button';
+  button.onclick = () => runEventAction(ev.id, action, button);
+  return button;
+}
+function renderEvents() {
+  const root = document.getElementById('eventsList');
+  clear(root);
+  if (!selectedGuild) { root.appendChild(el('p', 'text-body-secondary mb-0', 'Najpierw wybierz serwer.')); return; }
+  const query = document.getElementById('eventSearch').value.trim().toLowerCase();
+  const status = document.getElementById('eventStatusFilter').value;
+  const type = document.getElementById('eventTypeFilter').value;
+  const events = Array.from(eventsCache.values()).filter((ev) => {
+    if (status && ev.status !== status) return false;
+    if (type && ev.type !== type) return false;
+    return !query || (ev.name + ' ' + ev.id).toLowerCase().includes(query);
+  });
+  if (!events.length) { root.appendChild(el('p', 'text-body-secondary mb-0', 'Brak eventów. Kliknij „Nowy event”.')); return; }
+  const rows = events.map((ev) => {
+    const name = el('div');
+    name.appendChild(el('div', 'fw-semibold', ev.name));
+    name.appendChild(el('div', 'small text-body-secondary font-monospace', ev.id));
+    const actions = el('div', 'd-flex flex-wrap gap-1');
+    actions.appendChild(eventButton(ev, 'details', 'Szczegóły', 'btn-outline-secondary'));
+    if (ev.status === 'scheduled') {
+      actions.appendChild(eventButton(ev, 'edit', 'Edytuj', 'btn-outline-primary'));
+      actions.appendChild(eventButton(ev, 'start', 'Start', 'btn-outline-success'));
+      actions.appendChild(eventButton(ev, 'delete', 'Usuń', 'btn-outline-danger'));
+    }
+    if (ev.status === 'active') actions.appendChild(eventButton(ev, 'end', 'Zakończ', 'btn-outline-success'));
+    if (ev.status === 'scheduled' || ev.status === 'active') actions.appendChild(eventButton(ev, 'cancel', 'Anuluj', 'btn-outline-danger'));
+    if (ev.status === 'ended') actions.appendChild(eventButton(ev, 'apply', 'Przyznaj', 'btn-outline-success'));
+    if (ev.status !== 'active') actions.appendChild(eventButton(ev, 'duplicate', 'Duplikuj', 'btn-outline-secondary'));
+    return [name, EVENT_TYPES[ev.type] || ev.type, eventBadge(EVENT_STATUS, ev.status), formatTime(ev.startsAt), formatTime(ev.endsAt), eventRule(ev), eventReward(ev), actions];
+  });
+  root.appendChild(eventTable(['Nazwa', 'Typ', 'Status', 'Start', 'Koniec', 'Zasada', 'Nagroda', 'Akcje'], rows));
+}
+async function loadEvents(guildId) {
+  const guild = guildId || selectedGuild;
+  const seq = ++eventsSeq;
+  if (!guild) { eventsCache.clear(); selectedEventId = null; renderEvents(); return; }
+  document.getElementById('eventsRefresh').disabled = true;
+  document.getElementById('eventNew').disabled = true;
+  setStatus('eventsStatus', 'Wczytywanie eventów…');
+  try {
+    const data = await api('/api/guilds/' + encodeURIComponent(guild) + '/events');
+    if (seq !== eventsSeq || guild !== selectedGuild) return;
+    eventsCache = new Map((data.events || []).map((ev) => [ev.id, ev]));
+    document.getElementById('eventsGuild').textContent = 'Serwer: ' + guild;
+    renderEvents();
+    setStatus('eventsStatus', '');
+  } catch (err) {
+    if (seq !== eventsSeq || guild !== selectedGuild) return;
+    setStatus('eventsStatus', issuesText(err.data) || err.message, true);
+  } finally {
+    if (seq === eventsSeq) {
+      document.getElementById('eventsRefresh').disabled = false;
+      document.getElementById('eventNew').disabled = false;
+    }
+  }
+}
+function eventField(labelText, input, hint) {
+  const col = el('div', 'col-md-6');
+  const label = el('label', 'form-label', labelText);
+  label.htmlFor = input.id;
+  input.classList.add(input.tagName === 'SELECT' ? 'form-select' : 'form-control');
+  col.appendChild(label); col.appendChild(input);
+  if (hint) col.appendChild(el('div', 'form-text', hint));
+  return col;
+}
+function eventInput(type, value, min, max) {
+  const input = el('input'); input.type = type;
+  if (value !== undefined && value !== null) input.value = String(value);
+  if (min !== undefined) input.min = String(min);
+  if (max !== undefined) input.max = String(max);
+  return input;
+}
+function buildEventFields(ev) {
+  const wrap = el('div', 'row g-3');
+  const name = eventInput('text', ev ? ev.name : ''); name.id = 'eventName'; name.required = true; name.maxLength = 100;
+  wrap.appendChild(eventField('Nazwa', name, 'Nazwa widoczna w panelu i ogłoszeniu.'));
+  const type = el('select'); type.id = 'eventType';
+  Object.keys(EVENT_TYPES).forEach((key) => { const opt = el('option', '', EVENT_TYPES[key]); opt.value = key; type.appendChild(opt); });
+  type.value = ev ? ev.type : 'contest';
+  wrap.appendChild(eventField('Typ', type, 'Konkurs = top N, kamień milowy = próg, własny = ręczne punkty.'));
+  const starts = eventInput('datetime-local', toLocalInput(ev ? ev.startsAt : null) || toLocalInput(new Date().toISOString())); starts.id = 'eventStarts'; starts.required = true;
+  wrap.appendChild(eventField('Start', starts));
+  const ends = eventInput('datetime-local', toLocalInput(ev ? ev.endsAt : null) || toLocalInput(new Date(Date.now() + 7 * 86400000).toISOString())); ends.id = 'eventEnds'; ends.required = true;
+  wrap.appendChild(eventField('Koniec', ends));
+  const topN = eventInput('number', ev && ev.topN != null ? ev.topN : 1, 1, 100); topN.id = 'eventTopN';
+  wrap.appendChild(eventField('Top N (konkurs)', topN, 'Ile miejsc dostaje nagrodę.'));
+  const threshold = eventInput('number', ev && ev.threshold != null ? ev.threshold : 1, 1, 1000000); threshold.id = 'eventThreshold';
+  wrap.appendChild(eventField('Próg (kamień milowy)', threshold, 'Minimalna liczba zatwierdzonych zaproszeń.'));
+  const role = eventInput('text', ev ? ev.rewardRoleId : ''); role.id = 'eventRole'; role.pattern = '\\d{17,20}';
+  wrap.appendChild(eventField('ID roli nagrody', role, 'Opcjonalnie. 17–20 cyfr.'));
+  const bonus = eventInput('number', ev ? ev.rewardBonusInvites : 0, 0, 10000); bonus.id = 'eventBonus';
+  wrap.appendChild(eventField('Bonusowe zaproszenia', bonus, '0 = brak bonusu.'));
+  const channel = eventInput('text', ev ? ev.announceChannelId : ''); channel.id = 'eventChannel'; channel.pattern = '\\d{17,20}';
+  wrap.appendChild(eventField('ID kanału ogłoszeń', channel, 'Opcjonalnie. 17–20 cyfr.'));
+  return wrap;
+}
+function syncEventFields() {
+  const type = document.getElementById('eventType').value;
+  document.getElementById('eventTopN').parentElement.hidden = type !== 'contest';
+  document.getElementById('eventThreshold').parentElement.hidden = type !== 'milestone';
+}
+function openEventDialog(ev, mode) {
+  const dialog = document.getElementById('eventDialog');
+  const form = document.getElementById('eventForm');
+  const editing = mode === 'edit' && ev;
+  const source = mode === 'duplicate' && ev ? Object.assign({}, ev, { name: ev.name + ' — kopia', startsAt: null, endsAt: null }) : ev;
+  form.dataset.eventId = editing ? ev.id : '';
+  document.getElementById('eventDialogTitle').textContent = editing ? 'Edytuj event' : 'Nowy event';
+  document.getElementById('eventSave').textContent = editing ? 'Zapisz event' : 'Utwórz event';
+  clear(document.getElementById('eventFields'));
+  document.getElementById('eventFields').appendChild(buildEventFields(source));
+  document.getElementById('eventType').onchange = syncEventFields;
+  syncEventFields();
+  setStatus('eventFormStatus', '');
+  if (!dialog.open) dialog.showModal();
+  document.getElementById('eventName').focus();
+}
+function closeEventDialog() {
+  const dialog = document.getElementById('eventDialog');
+  if (dialog.open) dialog.close();
+}
+function validateEventForm() {
+  const name = document.getElementById('eventName').value.trim();
+  const startsAt = fromLocalInput(document.getElementById('eventStarts').value);
+  const endsAt = fromLocalInput(document.getElementById('eventEnds').value);
+  const type = document.getElementById('eventType').value;
+  const topN = Number(document.getElementById('eventTopN').value);
+  const threshold = Number(document.getElementById('eventThreshold').value);
+  const role = document.getElementById('eventRole').value.trim();
+  const bonus = Number(document.getElementById('eventBonus').value);
+  const channel = document.getElementById('eventChannel').value.trim();
+  const errors = [];
+  if (!name) errors.push('Nazwa jest wymagana.');
+  if (!startsAt || !endsAt || Date.parse(endsAt) <= Date.parse(startsAt)) errors.push('Koniec musi być po starcie.');
+  if (role && !SNOWFLAKE.test(role)) errors.push('ID roli musi mieć 17–20 cyfr.');
+  if (channel && !SNOWFLAKE.test(channel)) errors.push('ID kanału musi mieć 17–20 cyfr.');
+  if (!Number.isInteger(bonus) || bonus < 0 || bonus > 10000) errors.push('Bonus: 0–10000.');
+  if (type === 'contest' && (!Number.isInteger(topN) || topN < 1 || topN > 100)) errors.push('Top N: 1–100.');
+  if (type === 'milestone' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 1000000)) errors.push('Próg: 1–1000000.');
+  if (errors.length) { setStatus('eventFormStatus', errors.join(' '), true); return null; }
+  return { name, type, startsAt, endsAt, topN: type === 'contest' ? topN : null, threshold: type === 'milestone' ? threshold : null, rewardRoleId: role || null, rewardBonusInvites: bonus, announceChannelId: channel || null };
+}
+async function saveEvent(e) {
+  e.preventDefault();
+  if (!selectedGuild) { setStatus('eventFormStatus', 'Najpierw wybierz serwer.', true); return; }
+  const payload = validateEventForm();
+  if (!payload) return;
+  const form = document.getElementById('eventForm');
+  const eventId = form.dataset.eventId;
+  const save = document.getElementById('eventSave');
+  save.disabled = true;
+  setStatus('eventFormStatus', 'Zapisywanie…');
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events';
+    const data = await api(eventId ? base + '/' + encodeURIComponent(eventId) : base, { method: eventId ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    const saved = data.event || data;
+    closeEventDialog();
+    await loadEvents(selectedGuild);
+    if (!eventId && saved.id) openEventDetail(saved.id);
+    setStatus('eventsStatus', eventId ? 'Zapisano event.' : 'Utworzono event.');
+  } catch (err) {
+    setStatus('eventFormStatus', issuesText(err.data) || err.message, true);
+  } finally { save.disabled = false; }
+}
+async function runEventAction(id, action, button) {
+  if (!selectedGuild) return;
+  const confirmations = { start: 'Uruchomić event?', end: 'Zakończyć event? Ranking zostanie zamknięty.', cancel: 'Anulować event?', apply: 'Przyznać nagrody? Operacja jest idempotentna.', delete: 'Usunąć event? Tej operacji nie można cofnąć.' };
+  if (confirmations[action] && !confirm(confirmations[action])) return;
+  if (button) button.disabled = true;
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
+    if (action === 'delete') { await api(base, { method: 'DELETE' }); if (selectedEventId === id) closeEventDetail(); }
+    else await api(base + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    await loadEvents(selectedGuild);
+    if (selectedEventId) await loadEventDetail(selectedEventId);
+    setStatus('eventsStatus', 'Wykonano akcję.');
+  } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
+  finally { if (button) button.disabled = false; }
+}
+function closeEventDetail() { selectedEventId = null; const detail = document.getElementById('eventDetail'); detail.hidden = true; clear(detail); }
+async function loadEventDetail(id) {
+  if (!selectedGuild) return;
+  const ev = eventsCache.get(id);
+  if (!ev) return;
+  selectedEventId = id;
+  const detail = document.getElementById('eventDetail'); detail.hidden = false; clear(detail);
+  const card = el('div', 'card'); const body = el('div', 'card-body');
+  const header = el('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-3');
+  const title = el('div'); title.appendChild(el('h3', 'h5 mb-0', ev.name)); title.appendChild(el('div', 'small text-body-secondary', ev.id)); header.appendChild(title);
+  const actions = el('div', 'd-flex gap-2');
+  const close = el('button', 'btn btn-sm btn-outline-secondary', 'Zamknij'); close.type = 'button'; close.onclick = closeEventDetail; actions.appendChild(close);
+  if (ev.status === 'ended') { const apply = el('button', 'btn btn-sm btn-outline-success', 'Przyznaj nagrody'); apply.type = 'button'; apply.onclick = () => runEventAction(ev.id, 'apply', apply); actions.appendChild(apply); }
+  header.appendChild(actions); body.appendChild(header);
+  body.appendChild(el('div', 'mb-3', 'Typ: ' + (EVENT_TYPES[ev.type] || ev.type) + ' · Status: ' + (EVENT_STATUS[ev.status] ? EVENT_STATUS[ev.status][0] : ev.status) + ' · Zasada: ' + eventRule(ev) + ' · Nagroda: ' + eventReward(ev)));
+  body.appendChild(el('div', 'small text-body-secondary mb-3', 'Start: ' + formatTime(ev.startsAt) + ' · Koniec: ' + formatTime(ev.endsAt)));
+  const rankingBox = el('div', 'mb-4'); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
+  const awardsBox = el('div'); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
+  body.appendChild(rankingBox); body.appendChild(awardsBox); card.appendChild(body); detail.appendChild(card);
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
+    const [board, awards] = await Promise.all([api(base + '/leaderboard'), api(base + '/awards')]);
+    clear(rankingBox); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
+    if (!board.entries.length) rankingBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak wpisów.'));
+    else rankingBox.appendChild(eventTable(['#', 'Użytkownik', 'Wynik', 'Kwalifikacja'], board.entries.map((entry) => [entry.rank, entry.userId, entry.score, board.qualifiers.some((q) => q.userId === entry.userId) ? 'kwalifikuje się' : '—'])));
+    clear(awardsBox); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
+    const counts = awards.counts || {};
+    awardsBox.appendChild(el('div', 'small text-body-secondary mb-2', 'Oczekuje: ' + (counts.pending || 0) + ' · Przyznano: ' + (counts.granted || 0) + ' · Błędy: ' + (counts.failed || 0) + ' · Cofnięto: ' + (counts.revoked || 0)));
+    if (!awards.awards.length) awardsBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nagród.'));
+    else awardsBox.appendChild(eventTable(['Użytkownik', 'Typ', 'Wartość', 'Status', 'Powód'], awards.awards.map((award) => [award.userId, award.awardType === 'role' ? 'Rola' : 'Bonus', award.roleId || award.amount || '—', AWARD_STATUS[award.status] ? AWARD_STATUS[award.status][0] : award.status, award.reason || '—'])));
+  } catch (err) { rankingBox.appendChild(el('p', 'text-danger', issuesText(err.data) || err.message)); }
+}
+document.getElementById('eventNew').onclick = () => openEventDialog(null, 'create');
+document.getElementById('eventsRefresh').onclick = () => { if (selectedGuild) loadEvents(selectedGuild); };
+document.getElementById('eventDialogClose').onclick = closeEventDialog;
+document.getElementById('eventCancel').onclick = closeEventDialog;
+document.getElementById('eventForm').onsubmit = saveEvent;
+document.getElementById('eventSearch').addEventListener('input', renderEvents);
+document.getElementById('eventStatusFilter').addEventListener('change', renderEvents);
+document.getElementById('eventTypeFilter').addEventListener('change', renderEvents);
 loadOverview();
 loadGuilds();
 loadSettings();
