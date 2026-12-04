@@ -1,4 +1,6 @@
 import type { Database } from 'bun:sqlite';
+import { timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync } from 'node:fs';
 import { z } from 'zod';
 import { validateEnvSetting } from '@/config/env.ts';
 import { KNOWN_SETTING_KEYS } from '@/config/settings.ts';
@@ -81,11 +83,18 @@ function getCookie(req: Request, name: string): string | null {
     return null;
 }
 
+function safeEqual(a: string, b: string): boolean {
+    const left = Buffer.from(a);
+    const right = Buffer.from(b);
+    return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function checkAuth(req: Request, token: string | undefined): boolean {
     if (!token) return true;
     const header = req.headers.get('authorization') ?? '';
-    if (header === `Bearer ${token}`) return true;
-    return getCookie(req, 'admin_session') === token;
+    if (header.startsWith('Bearer ') && safeEqual(header.slice(7), token)) return true;
+    const cookie = getCookie(req, 'admin_session');
+    return cookie !== null && safeEqual(cookie, token);
 }
 
 function readGuildConfig(db: Database, guildId: string) {
@@ -235,6 +244,7 @@ function roleRewards(db: Database, guildId: string) {
 
 export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const repos = createRepositories(db);
+    let loginAttempts: number[] = [];
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
         if (!checkAuth(req, options.token)) return unauthorized();
@@ -873,9 +883,22 @@ loadSettings();
                 });
             }
             if (req.method === 'POST') {
+                const now = Date.now();
+                loginAttempts = loginAttempts.filter((t) => now - t < 60_000);
+                if (loginAttempts.length >= 10) {
+                    return new Response(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), {
+                        status: 429,
+                        headers: {
+                            'content-type': 'text/html; charset=utf-8',
+                            'cache-control': 'no-store',
+                            'retry-after': '60',
+                        },
+                    });
+                }
                 const form = await req.formData();
                 const submitted = String(form.get('token') ?? '');
-                if (!options.token || submitted === options.token) {
+                if (!options.token || safeEqual(submitted, options.token)) {
+                    loginAttempts = [];
                     return new Response(null, {
                         status: 302,
                         headers: {
@@ -884,6 +907,7 @@ loadSettings();
                         },
                     });
                 }
+                loginAttempts.push(now);
                 return new Response(loginPage('Nieprawidłowe hasło'), {
                     status: 401,
                     headers: {
@@ -959,6 +983,13 @@ export function startAdminServer(options: AdminServerOptions = {}): void {
     }
     const dbPath = options.dbPath ?? envVars.ADMIN_DB_PATH ?? envVars.DATABASE_PATH ?? './invites.db';
     const db = createDb(dbPath);
+    if (dbPath !== ':memory:' && existsSync(dbPath)) {
+        try {
+            chmodSync(dbPath, 0o600);
+        } catch {
+            console.warn('[admin] Could not set database permissions to 0600');
+        }
+    }
     const app = createAdminApp(db, token ? { token } : {});
     Bun.serve({ port, hostname: host, fetch: app.fetch, maxRequestBodySize: 1_000_000 });
     console.log(`Admin panel listening on http://${host}:${port}`);

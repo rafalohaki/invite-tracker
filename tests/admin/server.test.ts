@@ -64,6 +64,28 @@ describe('admin panel API', () => {
         expect(res.status).toBe(401);
     });
 
+    test('rate limits repeated bad logins', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        for (let i = 0; i < 10; i++) {
+            const res = await protectedApp.fetch(
+                new Request('http://localhost/login', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                    body: 'token=wrong',
+                }),
+            );
+            expect(res.status).toBe(401);
+        }
+        const blocked = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'token=wrong',
+            }),
+        );
+        expect(blocked.status).toBe(429);
+    });
+
     test('settings CRUD round-trip', async () => {
         const put = await app.fetch(
             new Request('http://localhost/api/settings', {
