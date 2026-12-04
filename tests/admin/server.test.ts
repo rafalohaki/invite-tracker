@@ -497,6 +497,12 @@ describe('admin panel API', () => {
         expect(data.config.locale).toBe('pl');
     });
 
+    test('serves Bootstrap JS bundle', async () => {
+        const res = await app.fetch(new Request('http://localhost/assets/bootstrap.bundle.min.js'));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toContain('javascript');
+    });
+
     test('settings page exposes known key picker', async () => {
         const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
         const res = await protectedApp.fetch(
@@ -511,6 +517,8 @@ describe('admin panel API', () => {
         expect(html).toContain('id="eventDialog"');
         expect(html).toContain('id="eventForm"');
         expect(html).toContain('id="eventsList"');
+        expect(html).toContain('id="toastContainer"');
+        expect(html).toContain('id="themeToggle"');
     });
 
     test('creates, reads, partially updates and deletes guild config', async () => {

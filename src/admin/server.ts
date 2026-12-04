@@ -35,6 +35,7 @@ interface AdminEnv {
 
 const envVars = process.env as AdminEnv;
 const BOOTSTRAP_CSS = new URL('../../node_modules/bootstrap/dist/css/bootstrap.min.css', import.meta.url);
+const BOOTSTRAP_JS = new URL('../../node_modules/bootstrap/dist/js/bootstrap.bundle.min.js', import.meta.url);
 
 export interface AdminAppOptions {
     token?: string;
@@ -1269,13 +1270,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Invite Tracker Admin</title>
 <link rel="stylesheet" href="/assets/bootstrap.min.css" />
+<script src="/assets/bootstrap.bundle.min.js"></script>
 <style>
 pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .guild-item { cursor: pointer; }
 #guildList { max-height: 16rem; overflow: auto; }
 #settingsList table { min-width: 28rem; }
-dialog { width: min(760px, 95vw); border: 0; border-radius: .75rem; }
-dialog::backdrop { background: rgba(0, 0, 0, .65); }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -1283,7 +1283,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .65); }
 <nav class="navbar bg-body-tertiary border-bottom mb-4">
   <div class="container">
     <span class="navbar-brand mb-0 h1">Invite Tracker Admin</span>
-    <form method="post" action="/logout"><button class="btn btn-sm btn-outline-secondary" type="submit">Logout</button></form>
+    <div class="d-flex align-items-center gap-2">
+      <button id="themeToggle" class="btn btn-sm btn-outline-secondary" type="button" title="Zmień motyw" aria-label="Zmień motyw">☀</button>
+      <form method="post" action="/logout"><button class="btn btn-sm btn-outline-secondary" type="submit">Logout</button></form>
+    </div>
   </div>
 </nav>
 <main class="container pb-5">
@@ -1545,23 +1548,28 @@ dialog::backdrop { background: rgba(0, 0, 0, .65); }
     </div>
   </section>
 
-  <dialog id="eventDialog" aria-labelledby="eventDialogTitle">
-    <form id="eventForm" novalidate>
-      <div class="modal-header">
-        <h2 id="eventDialogTitle" class="h5 mb-0">Nowy event</h2>
-        <button id="eventDialogClose" class="btn-close" type="button" aria-label="Zamknij"></button>
+  <div class="modal fade" id="eventDialog" tabindex="-1" aria-labelledby="eventDialogTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content">
+        <form id="eventForm" novalidate>
+          <div class="modal-header">
+            <h2 id="eventDialogTitle" class="h5 mb-0">Nowy event</h2>
+            <button id="eventDialogClose" class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Zamknij"></button>
+          </div>
+          <div class="modal-body">
+            <div id="eventFormStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
+            <div id="eventFields"></div>
+          </div>
+          <div class="modal-footer">
+            <button id="eventCancel" class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">Anuluj</button>
+            <button id="eventSave" class="btn btn-primary" type="submit">Utwórz event</button>
+          </div>
+        </form>
       </div>
-      <div class="modal-body">
-        <div id="eventFormStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
-        <div id="eventFields"></div>
-      </div>
-      <div class="modal-footer">
-        <button id="eventCancel" class="btn btn-outline-secondary" type="button">Anuluj</button>
-        <button id="eventSave" class="btn btn-primary" type="submit">Utwórz event</button>
-      </div>
-    </form>
-  </dialog>
+    </div>
+  </div>
 </main>
+<div id="toastContainer" class="toast-container position-fixed bottom-0 end-0 p-3"></div>
 <script>
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -1570,6 +1578,35 @@ function el(tag, className, text) {
   return node;
 }
 function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function showToast(message, type) {
+  const container = document.getElementById('toastContainer');
+  if (!container || !window.bootstrap) return;
+  const toastEl = el('div', 'toast align-items-center border-0 text-bg-' + (type || 'success'));
+  toastEl.setAttribute('role', 'alert');
+  const body = el('div', 'd-flex');
+  const text = el('div', 'toast-body', message);
+  const close = el('button', 'btn-close btn-close-white me-2 m-auto');
+  close.type = 'button'; close.setAttribute('data-bs-dismiss', 'toast'); close.setAttribute('aria-label', 'Zamknij');
+  body.append(text, close); toastEl.appendChild(body); container.appendChild(toastEl);
+  const toast = bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 4000 });
+  toast.show();
+  toastEl.addEventListener('hidden.bs.toast', () => toastEl.remove());
+}
+const themeRoot = document.documentElement;
+const savedTheme = localStorage.getItem('adminTheme');
+if (savedTheme) themeRoot.setAttribute('data-bs-theme', savedTheme);
+function syncThemeButton() {
+  const dark = themeRoot.getAttribute('data-bs-theme') !== 'light';
+  const button = document.getElementById('themeToggle');
+  if (button) button.textContent = dark ? '☀' : '🌙';
+}
+document.getElementById('themeToggle').onclick = () => {
+  const next = themeRoot.getAttribute('data-bs-theme') === 'light' ? 'dark' : 'light';
+  themeRoot.setAttribute('data-bs-theme', next);
+  localStorage.setItem('adminTheme', next);
+  syncThemeButton();
+};
+syncThemeButton();
 function setStatus(id, message, isError) {
   const node = document.getElementById(id);
   if (!node) return;
@@ -1620,7 +1657,7 @@ function tableCard(title, headers, rows) {
     body.appendChild(el('p', 'text-body-secondary mb-0', 'Brak danych.'));
   } else {
     const wrap = el('div', 'table-responsive');
-    const table = el('table', 'table table-sm table-hover align-middle mb-0');
+    const table = el('table', 'table table-sm table-striped table-hover align-middle mb-0');
     const thead = el('thead'); const tr = el('tr');
     headers.forEach((h) => tr.appendChild(el('th', '', h)));
     thead.appendChild(tr); table.appendChild(thead);
@@ -1769,7 +1806,7 @@ function renderSettings(settings) {
     container.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nadpisań w bazie. Używane są wartości z .env.'));
     return;
   }
-  const table = el('table', 'table table-sm table-hover align-middle mb-0');
+  const table = el('table', 'table table-sm table-striped table-hover align-middle mb-0');
   table.setAttribute('aria-label', 'Database setting overrides');
   const thead = el('thead'); const tr = el('tr');
   ['Klucz','Wartość','Zaktualizowano','Akcje'].forEach((h) => {
@@ -1837,6 +1874,7 @@ document.getElementById('settingForm').onsubmit = async (e) => {
     updateSettingInput();
     await loadSettings();
     setStatus('settingsStatus', 'Saved ' + key);
+    showToast('Zapisano ' + key);
   } catch (err) { setStatus('settingsStatus', issuesText(err.data) || err.message, true); }
 };
 document.getElementById('configForm').onsubmit = async (e) => {
@@ -1856,6 +1894,7 @@ document.getElementById('configForm').onsubmit = async (e) => {
     loadedConfig = data.config || loadedConfig;
     fillConfig(loadedConfig);
     setStatus('configStatus', 'Zapisano');
+    showToast('Zapisano konfigurację');
   } catch (err) { setStatus('configStatus', issuesText(err.data) || err.message, true); }
   finally { btn.disabled = false; }
 };
@@ -2012,7 +2051,7 @@ function eventReward(ev) {
 }
 function eventTable(headers, rows) {
   const wrap = el('div', 'table-responsive');
-  const table = el('table', 'table table-sm table-hover align-middle mb-0');
+  const table = el('table', 'table table-sm table-striped table-hover align-middle mb-0');
   const thead = el('thead'); const tr = el('tr');
   headers.forEach((h) => { const th = el('th', '', h); th.scope = 'col'; tr.appendChild(th); });
   thead.appendChild(tr); table.appendChild(thead);
@@ -2028,15 +2067,33 @@ function eventTable(headers, rows) {
   });
   table.appendChild(tbody); wrap.appendChild(table); return wrap;
 }
-function eventButton(ev, action, label, style) {
-  const button = el('button', 'btn btn-sm ' + style, label);
-  button.type = 'button';
-  if (action === 'details') button.onclick = () => loadEventDetail(ev.id);
-  else if (action === 'edit') button.onclick = () => openEventDialog(ev, 'edit');
-  else if (action === 'duplicate') button.onclick = () => openEventDialog(ev, 'duplicate');
-  else if (action === 'apply') button.onclick = () => runEventAction(ev.id, 'apply-rewards', button);
-  else button.onclick = () => runEventAction(ev.id, action, button);
-  return button;
+function eventDropdown(ev) {
+  const wrap = el('div', 'dropdown');
+  const toggle = el('button', 'btn btn-sm btn-outline-secondary dropdown-toggle', 'Akcje');
+  toggle.type = 'button'; toggle.setAttribute('data-bs-toggle', 'dropdown'); toggle.setAttribute('aria-expanded', 'false');
+  const menu = el('ul', 'dropdown-menu dropdown-menu-end');
+  const add = (action, label, danger) => {
+    const li = el('li');
+    const item = el('button', 'dropdown-item' + (danger ? ' text-danger' : ''), label);
+    item.type = 'button';
+    if (action === 'details') item.onclick = () => loadEventDetail(ev.id);
+    else if (action === 'edit') item.onclick = () => openEventDialog(ev, 'edit');
+    else if (action === 'duplicate') item.onclick = () => openEventDialog(ev, 'duplicate');
+    else if (action === 'apply') item.onclick = () => runEventAction(ev.id, 'apply-rewards', item);
+    else item.onclick = () => runEventAction(ev.id, action, item);
+    li.appendChild(item); menu.appendChild(li);
+  };
+  add('details', 'Szczegóły');
+  if (ev.status === 'scheduled') {
+    add('edit', 'Edytuj');
+    add('start', 'Start');
+    add('delete', 'Usuń', true);
+  }
+  if (ev.status === 'active') add('end', 'Zakończ');
+  if (ev.status === 'scheduled' || ev.status === 'active') add('cancel', 'Anuluj', true);
+  if (ev.status === 'ended') add('apply', 'Przyznaj nagrody');
+  if (ev.status !== 'active') add('duplicate', 'Duplikuj');
+  wrap.append(toggle, menu); return wrap;
 }
 function renderEvents() {
   const root = document.getElementById('eventsList');
@@ -2055,18 +2112,7 @@ function renderEvents() {
     const name = el('div');
     name.appendChild(el('div', 'fw-semibold', ev.name));
     name.appendChild(el('div', 'small text-body-secondary font-monospace', ev.id));
-    const actions = el('div', 'd-flex flex-wrap gap-1');
-    actions.appendChild(eventButton(ev, 'details', 'Szczegóły', 'btn-outline-secondary'));
-    if (ev.status === 'scheduled') {
-      actions.appendChild(eventButton(ev, 'edit', 'Edytuj', 'btn-outline-primary'));
-      actions.appendChild(eventButton(ev, 'start', 'Start', 'btn-outline-success'));
-      actions.appendChild(eventButton(ev, 'delete', 'Usuń', 'btn-outline-danger'));
-    }
-    if (ev.status === 'active') actions.appendChild(eventButton(ev, 'end', 'Zakończ', 'btn-outline-success'));
-    if (ev.status === 'scheduled' || ev.status === 'active') actions.appendChild(eventButton(ev, 'cancel', 'Anuluj', 'btn-outline-danger'));
-    if (ev.status === 'ended') actions.appendChild(eventButton(ev, 'apply', 'Przyznaj', 'btn-outline-success'));
-    if (ev.status !== 'active') actions.appendChild(eventButton(ev, 'duplicate', 'Duplikuj', 'btn-outline-secondary'));
-    return [name, EVENT_TYPES[ev.type] || ev.type, eventBadge(EVENT_STATUS, ev.status), formatTime(ev.startsAt), formatTime(ev.endsAt), eventRule(ev), eventReward(ev), actions];
+    return [name, EVENT_TYPES[ev.type] || ev.type, eventBadge(EVENT_STATUS, ev.status), formatTime(ev.startsAt), formatTime(ev.endsAt), eventRule(ev), eventReward(ev), eventDropdown(ev)];
   });
   root.appendChild(eventTable(['Nazwa', 'Typ', 'Status', 'Start', 'Koniec', 'Zasada', 'Nagroda', 'Akcje'], rows));
 }
@@ -2152,12 +2198,12 @@ function openEventDialog(ev, mode) {
   document.getElementById('eventType').onchange = syncEventFields;
   syncEventFields();
   setStatus('eventFormStatus', '');
-  if (!dialog.open) dialog.showModal();
+  bootstrap.Modal.getOrCreateInstance(dialog).show();
   document.getElementById('eventName').focus();
 }
 function closeEventDialog() {
   const dialog = document.getElementById('eventDialog');
-  if (dialog.open) dialog.close();
+  bootstrap.Modal.getOrCreateInstance(dialog).hide();
 }
 function validateEventForm() {
   const name = document.getElementById('eventName').value.trim();
@@ -2200,6 +2246,7 @@ async function saveEvent(e) {
     await loadEvents(selectedGuild);
     if (!eventId && saved.id) await loadEventDetail(saved.id);
     setStatus('eventsStatus', eventId ? 'Zapisano event.' : 'Utworzono event.');
+    showToast(eventId ? 'Zapisano event.' : 'Utworzono event.');
   } catch (err) {
     setStatus('eventFormStatus', issuesText(err.data) || err.message, true);
   } finally { save.disabled = false; }
@@ -2217,6 +2264,7 @@ async function runEventAction(id, action, button) {
     await loadEvents(selectedGuild);
     if (selectedEventId) await loadEventDetail(selectedEventId);
     setStatus('eventsStatus', 'Wykonano akcję.');
+    showToast('Wykonano akcję.');
   } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
   finally { if (button) button.disabled = false; }
 }
@@ -2255,16 +2303,21 @@ async function loadEventDetail(id) {
     };
     body.appendChild(entryForm);
   }
-  const rankingBox = el('div', 'mb-4'); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
-  const awardsBox = el('div'); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
-  body.appendChild(rankingBox); body.appendChild(awardsBox); card.appendChild(body); detail.appendChild(card);
+  const tabs = el('ul', 'nav nav-tabs'); tabs.setAttribute('role', 'tablist');
+  const rankTab = el('li', 'nav-item'); const rankBtn = el('button', 'nav-link active', 'Ranking'); rankBtn.type = 'button'; rankBtn.setAttribute('data-bs-toggle', 'tab'); rankBtn.setAttribute('data-bs-target', '#eventRankingPane'); rankBtn.setAttribute('role', 'tab');
+  const awardTab = el('li', 'nav-item'); const awardBtn = el('button', 'nav-link', 'Historia nagród'); awardBtn.type = 'button'; awardBtn.setAttribute('data-bs-toggle', 'tab'); awardBtn.setAttribute('data-bs-target', '#eventAwardsPane'); awardBtn.setAttribute('role', 'tab');
+  rankTab.appendChild(rankBtn); awardTab.appendChild(awardBtn); tabs.append(rankTab, awardTab);
+  const panes = el('div', 'tab-content border border-top-0 rounded-bottom p-3');
+  const rankingBox = el('div', 'tab-pane fade show active'); rankingBox.id = 'eventRankingPane';
+  const awardsBox = el('div', 'tab-pane fade'); awardsBox.id = 'eventAwardsPane';
+  panes.append(rankingBox, awardsBox); body.append(tabs, panes); card.appendChild(body); detail.appendChild(card);
   try {
     const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
     const [board, awards] = await Promise.all([api(base + '/leaderboard'), api(base + '/awards')]);
-    clear(rankingBox); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
+    clear(rankingBox); rankingBox.id = 'eventRankingPane';
     if (!board.entries.length) rankingBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak wpisów.'));
     else rankingBox.appendChild(eventTable(['#', 'Użytkownik', 'Wynik', 'Kwalifikacja'], board.entries.map((entry) => [entry.rank, entry.userId, entry.score, board.qualifiers.some((q) => q.userId === entry.userId) ? 'kwalifikuje się' : '—'])));
-    clear(awardsBox); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
+    clear(awardsBox); awardsBox.id = 'eventAwardsPane';
     const counts = awards.counts || {};
     awardsBox.appendChild(el('div', 'small text-body-secondary mb-2', 'Oczekuje: ' + (counts.pending || 0) + ' · Przyznano: ' + (counts.granted || 0) + ' · Błędy: ' + (counts.failed || 0) + ' · Cofnięto: ' + (counts.revoked || 0)));
     if (!awards.awards.length) awardsBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nagród.'));
@@ -2341,6 +2394,14 @@ loadSettings();
 
     async function fetchHandler(req: Request): Promise<Response> {
         const url = new URL(req.url);
+        if (url.pathname === '/assets/bootstrap.bundle.min.js') {
+            return new Response(Bun.file(BOOTSTRAP_JS), {
+                headers: {
+                    'content-type': 'application/javascript; charset=utf-8',
+                    'cache-control': 'public, max-age=86400',
+                },
+            });
+        }
         if (url.pathname === '/assets/bootstrap.min.css') {
             return new Response(Bun.file(BOOTSTRAP_CSS), {
                 headers: {
