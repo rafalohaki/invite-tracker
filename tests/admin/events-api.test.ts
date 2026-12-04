@@ -129,6 +129,31 @@ describe('admin event API', () => {
         expect(body.entries).toEqual([{ rank: 1, userId: ROLE, score: 7 }]);
     });
 
+    test('rejects series patch that breaks reward criteria', async () => {
+        const created = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/event-series`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: 'Monthly',
+                    type: 'contest',
+                    cadence: 'monthly',
+                    dayOfMonth: 1,
+                    durationDays: 7,
+                    topN: 3,
+                    rewardRoleId: ROLE,
+                }),
+            }),
+        );
+        const body = (await created.json()) as { series: { id: string } };
+        const res = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/event-series/${body.series.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ topN: null }),
+            }),
+        );
+        expect(res.status).toBe(400);
+    });
+
     test('creates a monthly series with the first event', async () => {
         const res = await app.fetch(
             authed(`http://localhost/api/guilds/${G}/event-series`, {

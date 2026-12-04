@@ -716,7 +716,29 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             if (body instanceof Response) return body;
             const parsed = SeriesPatchSchema.safeParse(body);
             if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
-            const series = repos.events.updateSeries(guildId, seriesId, parsed.data as EventSeriesPatch);
+            const current = repos.events.getSeries(guildId, seriesId);
+            if (!current) return json({ error: 'not found' }, 404);
+            const merged = { ...current, ...parsed.data };
+            if (merged.cadence === 'monthly' && merged.dayOfMonth == null) {
+                return json({ error: 'validation', message: 'dayOfMonth is required for monthly cadence' }, 400);
+            }
+            if (merged.cadence === 'none' && merged.dayOfMonth != null) {
+                return json({ error: 'validation', message: 'dayOfMonth must be null when cadence is none' }, 400);
+            }
+            const hasReward = merged.rewardRoleId != null || (merged.rewardBonusInvites ?? 0) > 0;
+            const hasCriteria = merged.threshold != null || merged.topN != null;
+            if (hasReward && !hasCriteria) {
+                return json(
+                    { error: 'validation', message: 'threshold or topN is required when rewards are configured' },
+                    400,
+                );
+            }
+            let series: EventSeriesRow | null;
+            try {
+                series = repos.events.updateSeries(guildId, seriesId, parsed.data as EventSeriesPatch);
+            } catch (err) {
+                return json({ error: 'validation', message: err instanceof Error ? err.message : String(err) }, 400);
+            }
             if (!series) return json({ error: 'not found' }, 404);
             return json({ guildId, series });
         }
@@ -802,8 +824,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 if (event.status !== 'active') return json({ error: 'event not active' }, 409);
                 const ended = repos.events.endEvent(guildId, eventId, now);
                 if (!ended) return json({ error: 'event state changed' }, 409);
-                const prepared = prepareEventAwards(repos.events, guildId, eventId);
-                return json({ guildId, event: ended, prepared });
+                return json({ guildId, event: ended });
             }
             if (action === 'cancel') {
                 if (event.status !== 'scheduled' && event.status !== 'active') {
@@ -815,10 +836,12 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             }
             if (action === 'apply-rewards') {
                 if (event.status !== 'ended') return json({ error: 'event not ended' }, 409);
+                const retried = repos.events.resetFailedAwards(guildId, eventId);
                 const prepared = prepareEventAwards(repos.events, guildId, eventId);
                 return json({
                     eventId,
                     prepared,
+                    retried,
                     awards: repos.events.listAwards(guildId, eventId),
                     counts: repos.events.countAwardsByStatus(guildId, eventId),
                 });
@@ -1497,6 +1520,22 @@ dialog::backdrop { background: rgba(0, 0, 0, .65); }
           </select>
         </div>
       </div>
+      <details class="border rounded p-3 mb-3">
+        <summary class="fw-semibold">Seria miesięczna (automatyczna)</summary>
+        <form id="seriesForm" class="row g-2 mt-2">
+          <div class="col-md-4"><label class="form-label small" for="seriesName">Nazwa</label><input id="seriesName" class="form-control form-control-sm" required maxlength="100" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesType">Typ</label><select id="seriesType" class="form-select form-select-sm"><option value="contest">Konkurs</option><option value="milestone">Kamień milowy</option><option value="custom">Własny</option></select></div>
+          <div class="col-md-2"><label class="form-label small" for="seriesDay">Dzień miesiąca</label><input id="seriesDay" class="form-control form-control-sm" type="number" min="1" max="28" value="1" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesDuration">Długość (dni)</label><input id="seriesDuration" class="form-control form-control-sm" type="number" min="1" max="365" value="7" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesTopN">Top N (konkurs)</label><input id="seriesTopN" class="form-control form-control-sm" type="number" min="1" max="100" value="3" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesThreshold">Próg (milestone)</label><input id="seriesThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" value="3" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesRole">ID roli</label><input id="seriesRole" class="form-control form-control-sm" placeholder="opcjonalnie" /></div>
+          <div class="col-md-3"><label class="form-label small" for="seriesBonus">Bonus</label><input id="seriesBonus" class="form-control form-control-sm" type="number" min="0" max="10000" value="0" /></div>
+          <div class="col-md-4"><label class="form-label small" for="seriesChannel">ID kanału ogłoszeń</label><input id="seriesChannel" class="form-control form-control-sm" placeholder="opcjonalnie" /></div>
+          <div class="col-md-2 d-grid align-self-end"><button class="btn btn-sm btn-primary" type="submit">Utwórz serię</button></div>
+        </form>
+        <div id="seriesStatus" class="form-text" role="status"></div>
+      </details>
       <div id="eventsList" aria-live="polite"></div>
       <div id="eventDetail" class="mt-4" hidden></div>
     </div>
@@ -1934,7 +1973,7 @@ const AWARD_STATUS = {
   failed: ['Błąd', 'text-bg-danger'],
   revoked: ['Cofnięto', 'text-bg-warning'],
 };
-const SNOWFLAKE = /^\d{17,20}$/;
+const SNOWFLAKE = /^d{17,20}$/;
 let eventsCache = new Map();
 let eventsSeq = 0;
 let selectedEventId = null;
@@ -1947,7 +1986,9 @@ function eventBadge(map, value) {
 function toLocalInput(iso) {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16);
+  if (Number.isNaN(d.getTime())) return '';
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
 }
 function fromLocalInput(value) {
   if (!value) return null;
@@ -1986,7 +2027,11 @@ function eventTable(headers, rows) {
 function eventButton(ev, action, label, style) {
   const button = el('button', 'btn btn-sm ' + style, label);
   button.type = 'button';
-  button.onclick = () => runEventAction(ev.id, action, button);
+  if (action === 'details') button.onclick = () => loadEventDetail(ev.id);
+  else if (action === 'edit') button.onclick = () => openEventDialog(ev, 'edit');
+  else if (action === 'duplicate') button.onclick = () => openEventDialog(ev, 'duplicate');
+  else if (action === 'apply') button.onclick = () => runEventAction(ev.id, 'apply-rewards', button);
+  else button.onclick = () => runEventAction(ev.id, action, button);
   return button;
 }
 function renderEvents() {
@@ -2143,11 +2188,13 @@ async function saveEvent(e) {
   setStatus('eventFormStatus', 'Zapisywanie…');
   try {
     const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events';
-    const data = await api(eventId ? base + '/' + encodeURIComponent(eventId) : base, { method: eventId ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    const body = eventId ? Object.assign({}, payload) : payload;
+    if (eventId) delete body.type;
+    const data = await api(eventId ? base + '/' + encodeURIComponent(eventId) : base, { method: eventId ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const saved = data.event || data;
     closeEventDialog();
     await loadEvents(selectedGuild);
-    if (!eventId && saved.id) openEventDetail(saved.id);
+    if (!eventId && saved.id) await loadEventDetail(saved.id);
     setStatus('eventsStatus', eventId ? 'Zapisano event.' : 'Utworzono event.');
   } catch (err) {
     setStatus('eventFormStatus', issuesText(err.data) || err.message, true);
@@ -2156,7 +2203,8 @@ async function saveEvent(e) {
 async function runEventAction(id, action, button) {
   if (!selectedGuild) return;
   const confirmations = { start: 'Uruchomić event?', end: 'Zakończyć event? Ranking zostanie zamknięty.', cancel: 'Anulować event?', apply: 'Przyznać nagrody? Operacja jest idempotentna.', delete: 'Usunąć event? Tej operacji nie można cofnąć.' };
-  if (confirmations[action] && !confirm(confirmations[action])) return;
+  const confirmKey = action === 'apply-rewards' ? 'apply' : action;
+  if (confirmations[confirmKey] && !confirm(confirmations[confirmKey])) return;
   if (button) button.disabled = true;
   try {
     const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
@@ -2180,10 +2228,29 @@ async function loadEventDetail(id) {
   const title = el('div'); title.appendChild(el('h3', 'h5 mb-0', ev.name)); title.appendChild(el('div', 'small text-body-secondary', ev.id)); header.appendChild(title);
   const actions = el('div', 'd-flex gap-2');
   const close = el('button', 'btn btn-sm btn-outline-secondary', 'Zamknij'); close.type = 'button'; close.onclick = closeEventDetail; actions.appendChild(close);
-  if (ev.status === 'ended') { const apply = el('button', 'btn btn-sm btn-outline-success', 'Przyznaj nagrody'); apply.type = 'button'; apply.onclick = () => runEventAction(ev.id, 'apply', apply); actions.appendChild(apply); }
+  if (ev.status === 'ended') { const apply = el('button', 'btn btn-sm btn-outline-success', 'Przyznaj nagrody'); apply.type = 'button'; apply.onclick = () => runEventAction(ev.id, 'apply-rewards', apply); actions.appendChild(apply); }
   header.appendChild(actions); body.appendChild(header);
   body.appendChild(el('div', 'mb-3', 'Typ: ' + (EVENT_TYPES[ev.type] || ev.type) + ' · Status: ' + (EVENT_STATUS[ev.status] ? EVENT_STATUS[ev.status][0] : ev.status) + ' · Zasada: ' + eventRule(ev) + ' · Nagroda: ' + eventReward(ev)));
   body.appendChild(el('div', 'small text-body-secondary mb-3', 'Start: ' + formatTime(ev.startsAt) + ' · Koniec: ' + formatTime(ev.endsAt)));
+  if (ev.type === 'custom' && ev.status !== 'ended' && ev.status !== 'cancelled') {
+    const entryForm = el('form', 'row g-2 mb-3');
+    const user = eventInput('text', ''); user.id = 'entryUser'; user.placeholder = 'ID użytkownika'; user.classList.add('form-control', 'form-control-sm');
+    const score = eventInput('number', 0, -1000000, 1000000); score.id = 'entryScore'; score.classList.add('form-control', 'form-control-sm');
+    const note = eventInput('text', ''); note.id = 'entryNote'; note.placeholder = 'notatka'; note.classList.add('form-control', 'form-control-sm');
+    const submit = el('button', 'btn btn-sm btn-primary', 'Dodaj / zmień punkty'); submit.type = 'submit';
+    const col = (node) => { const c = el('div', 'col-md-3'); c.appendChild(node); entryForm.appendChild(c); };
+    col(user); col(score); col(note); const btnCol = el('div', 'col-md-3 d-grid'); btnCol.appendChild(submit); entryForm.appendChild(btnCol);
+    entryForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const userId = user.value.trim();
+      if (!SNOWFLAKE.test(userId)) { setStatus('eventsStatus', 'ID użytkownika musi mieć 17–20 cyfr.', true); return; }
+      try {
+        await api('/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id) + '/entries/' + encodeURIComponent(userId), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ score: Number(score.value), note: note.value.trim() || null }) });
+        await loadEventDetail(id);
+      } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
+    };
+    body.appendChild(entryForm);
+  }
   const rankingBox = el('div', 'mb-4'); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
   const awardsBox = el('div'); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
   body.appendChild(rankingBox); body.appendChild(awardsBox); card.appendChild(body); detail.appendChild(card);
@@ -2208,6 +2275,34 @@ document.getElementById('eventForm').onsubmit = saveEvent;
 document.getElementById('eventSearch').addEventListener('input', renderEvents);
 document.getElementById('eventStatusFilter').addEventListener('change', renderEvents);
 document.getElementById('eventTypeFilter').addEventListener('change', renderEvents);
+document.getElementById('seriesForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!selectedGuild) { setStatus('seriesStatus', 'Najpierw wybierz serwer.', true); return; }
+  const type = document.getElementById('seriesType').value;
+  const role = document.getElementById('seriesRole').value.trim();
+  const channel = document.getElementById('seriesChannel').value.trim();
+  if (role && !SNOWFLAKE.test(role)) { setStatus('seriesStatus', 'ID roli musi mieć 17–20 cyfr.', true); return; }
+  if (channel && !SNOWFLAKE.test(channel)) { setStatus('seriesStatus', 'ID kanału musi mieć 17–20 cyfr.', true); return; }
+  const payload = {
+    name: document.getElementById('seriesName').value.trim(),
+    type,
+    cadence: 'monthly',
+    dayOfMonth: Number(document.getElementById('seriesDay').value),
+    durationDays: Number(document.getElementById('seriesDuration').value),
+    topN: type === 'contest' ? Number(document.getElementById('seriesTopN').value) : null,
+    threshold: type === 'milestone' ? Number(document.getElementById('seriesThreshold').value) : null,
+    rewardRoleId: role || null,
+    rewardBonusInvites: Number(document.getElementById('seriesBonus').value),
+    announceChannelId: channel || null,
+  };
+  setStatus('seriesStatus', 'Tworzenie serii…');
+  try {
+    await api('/api/guilds/' + encodeURIComponent(selectedGuild) + '/event-series', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    setStatus('seriesStatus', 'Utworzono serię i pierwszy event.');
+    document.getElementById('seriesForm').reset();
+    await loadEvents(selectedGuild);
+  } catch (err) { setStatus('seriesStatus', issuesText(err.data) || err.message, true); }
+};
 loadOverview();
 loadGuilds();
 loadSettings();

@@ -22,11 +22,12 @@ export async function runEventSchedulerTick(client: AppClient, ctx: AppContext, 
     for (const event of repo.listEventsDueToEnd(nowIso)) {
         const ended = repo.endEvent(event.guildId, event.id, nowIso);
         if (!ended) continue;
-        prepareEventAwards(repo, ended.guildId, ended.id);
         logInfo(`[Events] Ended ${ended.id} (${ended.name}) in ${ended.guildId}`);
     }
 
     for (const event of repo.listEndedEventsWithoutAwards()) {
+        const graceDays = ctx.repos.guildConfig.getOrDefault(event.guildId).validation_period_days;
+        if (Date.parse(event.endsAt) + graceDays * 86_400_000 > now.getTime()) continue;
         prepareEventAwards(repo, event.guildId, event.id);
     }
 
@@ -46,6 +47,11 @@ export async function runEventSchedulerTick(client: AppClient, ctx: AppContext, 
         await applyEventAwards(client, ctx, event.guildId, event.id);
     }
 
+    for (const series of repo.listActiveMonthlySeries()) {
+        const latest = repo.getLatestEventForSeries(series.id);
+        if (!latest || latest.status !== 'ended') continue;
+        await revokeMissedSeriesRoles(client, ctx, series.guildId, series.id, latest.id);
+    }
     for (const series of repo.listActiveMonthlySeries()) {
         if (repo.listOpenSeriesEvents(series.id).length > 0) continue;
         const latest = repo.getLatestEventForSeries(series.id);
@@ -73,12 +79,6 @@ export async function runEventSchedulerTick(client: AppClient, ctx: AppContext, 
         } catch (err) {
             logError(`[Events] Failed to schedule next series event ${series.id}:`, err);
         }
-    }
-
-    for (const series of repo.listActiveMonthlySeries()) {
-        const latest = repo.getLatestEventForSeries(series.id);
-        if (!latest || latest.status !== 'ended') continue;
-        await revokeMissedSeriesRoles(client, ctx, series.guildId, series.id, latest.id);
     }
 }
 

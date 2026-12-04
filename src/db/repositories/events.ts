@@ -433,7 +433,7 @@ export class EventRepository {
             .query<EventRow, [number]>(
                 `SELECT DISTINCT e.* FROM Events e
                  JOIN EventAwards a ON a.eventId = e.id
-                 WHERE e.status = 'ended' AND a.status IN ('pending', 'failed')
+                 WHERE e.status = 'ended' AND a.status = 'pending'
                  ORDER BY e.endsAt, e.id LIMIT ?`,
             )
             .all(limit);
@@ -538,6 +538,17 @@ export class EventRepository {
                      WHERE guildId = ? AND eventId = ? AND userId = ? AND awardType = ?`,
                 )
                 .get(guildId, eventId, userId, awardType) ?? null
+        );
+    }
+
+    resetFailedAwards(guildId: string, eventId: string): number {
+        return Number(
+            this.db
+                .query(
+                    `UPDATE EventAwards SET status = 'pending', reason = NULL, updatedAt = ?
+                     WHERE guildId = ? AND eventId = ? AND status = 'failed'`,
+                )
+                .run(nowIso(), guildId, eventId).changes,
         );
     }
 

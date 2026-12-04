@@ -64,8 +64,8 @@ describe('event scheduler tick', () => {
         ctx.repos.events.startEvent(G, event.id, '2026-11-01T00:00:00.000Z');
         ctx.repos.events.endEvent(G, event.id, '2026-11-02T00:00:00.000Z');
 
-        await runEventSchedulerTick(client, ctx, new Date('2026-11-03T00:00:00.000Z'));
-        await runEventSchedulerTick(client, ctx, new Date('2026-11-03T00:05:00.000Z'));
+        await runEventSchedulerTick(client, ctx, new Date('2026-11-20T00:00:00.000Z'));
+        await runEventSchedulerTick(client, ctx, new Date('2026-11-20T00:05:00.000Z'));
         expect(ctx.repos.events.listAwards(G, event.id)).toHaveLength(1);
     });
 
