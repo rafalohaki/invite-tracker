@@ -406,6 +406,7 @@ const EventCreateSchema = z
     });
 const EventPatchSchema = z
     .object(EventFields)
+    .omit({ type: true })
     .partial()
     .strict()
     .refine((value) => Object.keys(value).length > 0, 'empty patch');

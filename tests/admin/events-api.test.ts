@@ -64,6 +64,18 @@ describe('admin event API', () => {
         expect(((await patch.json()) as { event: { name: string } }).event.name).toBe('Renamed');
     });
 
+    test('rejects immutable type changes through PATCH', async () => {
+        const created = await createEvent({ topN: 1 });
+        const data = (await created.json()) as { event: { id: string } };
+        const res = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ type: 'milestone' }),
+            }),
+        );
+        expect(res.status).toBe(400);
+    });
+
     test('rejects invalid event dates and missing reward criteria', async () => {
         const badDates = await createEvent({ endsAt: '2026-11-01T00:00:00.000Z', topN: 1 });
         expect(badDates.status).toBe(400);
