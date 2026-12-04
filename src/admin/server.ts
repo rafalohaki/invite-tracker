@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync } from 'node:fs';
 import { z } from 'zod';
 import { validateEnvSetting } from '@/config/env.ts';
@@ -7,6 +7,7 @@ import { KNOWN_SETTING_KEYS } from '@/config/settings.ts';
 import { createDb } from '@/db/client.ts';
 import type { ConfigKey } from '@/db/repositories/guild-config.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
+import { toCsv } from '@/utils/csv.ts';
 
 interface AdminEnv {
     DISCORD_TOKEN?: string;
@@ -73,20 +74,33 @@ function unauthorized(): Response {
     return json({ error: 'unauthorized' }, 401);
 }
 
+function hashToken(value: string): Buffer {
+    return createHash('sha256').update(value, 'utf8').digest();
+}
+
+function safeEqual(a: string, b: string): boolean {
+    return timingSafeEqual(hashToken(a), hashToken(b));
+}
+
+function getClientIp(req: Request): string {
+    return req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local';
+}
+
 function getCookie(req: Request, name: string): string | null {
     const header = req.headers.get('cookie');
     if (!header) return null;
     for (const part of header.split(';')) {
-        const [key, ...rest] = part.trim().split('=');
-        if (key === name) return decodeURIComponent(rest.join('='));
+        const idx = part.indexOf('=');
+        if (idx < 0) continue;
+        const key = part.slice(0, idx).trim();
+        if (key !== name) continue;
+        try {
+            return decodeURIComponent(part.slice(idx + 1).trim());
+        } catch {
+            return null;
+        }
     }
     return null;
-}
-
-function safeEqual(a: string, b: string): boolean {
-    const left = Buffer.from(a);
-    const right = Buffer.from(b);
-    return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function checkAuth(req: Request, token: string | undefined): boolean {
@@ -129,8 +143,71 @@ function readGuildConfig(db: Database, guildId: string) {
         : { ...defaults, updatedAt: null };
 }
 
+function escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function normalizeAdminInviteCode(input: string): string {
+    let code = input.trim();
+    for (const prefix of [
+        'https://discord.gg/',
+        'http://discord.gg/',
+        'discord.gg/',
+        'https://discord.com/invite/',
+        'https://discordapp.com/invite/',
+    ]) {
+        if (code.toLowerCase().startsWith(prefix)) {
+            code = code.slice(prefix.length);
+            break;
+        }
+    }
+    return code.split(/[?#\s/]/)[0] ?? '';
+}
+
+const LabelUpsertSchema = z
+    .object({
+        inviteCode: z.string().min(1).max(200),
+        label: z.string().trim().min(1).max(50),
+        autoRoleId: z
+            .string()
+            .regex(/^\d{17,20}$/)
+            .nullable()
+            .optional(),
+    })
+    .strict();
+
+const RoleRewardCreateSchema = z
+    .object({
+        threshold: z.coerce.number().int().min(1).max(1000000),
+        roleId: z.string().regex(/^\d{17,20}$/),
+    })
+    .strict();
+
+const BonusAdjustSchema = z
+    .object({
+        userId: z.string().regex(/^\d{17,20}$/),
+        delta: z.coerce
+            .number()
+            .int()
+            .min(-10000)
+            .max(10000)
+            .refine((v) => v !== 0, 'delta must not be 0'),
+    })
+    .strict();
+
+function csvResponse(filename: string, csv: string): Response {
+    return new Response(csv, {
+        headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': `attachment; filename="${filename}"`,
+            'cache-control': 'no-store',
+        },
+    });
+}
+
 function maskSetting(key: string, value: string): string {
-    if (/TOKEN|SECRET|PASSWORD|KEY/i.test(key) && value.length > 4) {
+    if (/TOKEN|SECRET|PASSWORD|KEY/i.test(key)) {
+        if (value.length <= 4) return '****';
         return `${'*'.repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`;
     }
     return value;
@@ -244,10 +321,36 @@ function roleRewards(db: Database, guildId: string) {
 
 export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const repos = createRepositories(db);
-    let loginAttempts: number[] = [];
+    const loginAttempts = new Map<string, number[]>();
+    const bearerFailures = new Map<string, number[]>();
+
+    function checkBearerRateLimit(req: Request): boolean {
+        if (!options.token) return false;
+        const key = getClientIp(req);
+        const now = Date.now();
+        const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
+        if (attempts.length >= 20) return true;
+        return false;
+    }
+
+    function recordBearerFailure(req: Request): void {
+        const key = getClientIp(req);
+        const now = Date.now();
+        const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
+        attempts.push(now);
+        bearerFailures.set(key, attempts.slice(-20));
+    }
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
-        if (!checkAuth(req, options.token)) return unauthorized();
+        if (!checkAuth(req, options.token)) {
+            if (options.token && (req.headers.get('authorization') ?? '').startsWith('Bearer ')) {
+                if (checkBearerRateLimit(req)) {
+                    return json({ error: 'too many attempts, try again later' }, 429);
+                }
+                recordBearerFailure(req);
+            }
+            return unauthorized();
+        }
 
         const guildMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/?$/);
         if (url.pathname === '/api/health') {
@@ -305,9 +408,11 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
         }
 
         if (url.pathname === '/api/overview' && req.method === 'GET') {
+            const guildCount = listGuildIds(db).length;
             return json({
-                guilds: listGuildIds(db).length,
+                guilds: guildCount,
                 counts: {
+                    guilds: guildCount,
                     invites: countRows(db, 'UserInvites'),
                     trackedJoins: countRows(db, 'TrackedJoins'),
                     joinHistory: countRows(db, 'JoinHistory'),
@@ -350,6 +455,185 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
         if (url.pathname === '/api/guilds' && req.method === 'GET') {
             return json({ guilds: listGuildIds(db) });
+        }
+
+        const labelMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/labels\/?$/);
+        if (labelMatch?.[1] && req.method === 'PUT') {
+            let guildId: string;
+            try {
+                guildId = decodeURIComponent(labelMatch[1]);
+            } catch {
+                return json({ error: 'invalid guild id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (payloadTooLarge(req)) return json({ error: 'payload too large' }, 413);
+            let body: unknown;
+            try {
+                body = await req.json();
+            } catch {
+                return json({ error: 'invalid json' }, 400);
+            }
+            const parsed = LabelUpsertSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const code = normalizeAdminInviteCode(parsed.data.inviteCode);
+            if (!/^[A-Za-z0-9-_]{2,32}$/.test(code)) {
+                return json({ error: 'validation', message: 'invalid invite code' }, 400);
+            }
+            const autoRoleId = parsed.data.autoRoleId ?? null;
+            repos.inviteLabels.upsert(guildId, code, parsed.data.label, autoRoleId);
+            return json({ guildId, label: repos.inviteLabels.get(guildId, code) });
+        }
+
+        const labelDeleteMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/labels\/([^/]+)\/?$/);
+        if (labelDeleteMatch?.[1] && labelDeleteMatch[2] && req.method === 'DELETE') {
+            let guildId: string;
+            let code: string;
+            try {
+                guildId = decodeURIComponent(labelDeleteMatch[1]);
+                code = normalizeAdminInviteCode(decodeURIComponent(labelDeleteMatch[2]));
+            } catch {
+                return json({ error: 'invalid id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            const changes = repos.inviteLabels.remove(guildId, code);
+            if (changes === 0) return json({ error: 'not found' }, 404);
+            return json({ deleted: true, guildId, inviteCode: code });
+        }
+
+        const rewardMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/role-rewards\/?$/);
+        if (rewardMatch?.[1] && req.method === 'POST') {
+            let guildId: string;
+            try {
+                guildId = decodeURIComponent(rewardMatch[1]);
+            } catch {
+                return json({ error: 'invalid guild id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (payloadTooLarge(req)) return json({ error: 'payload too large' }, 413);
+            let body: unknown;
+            try {
+                body = await req.json();
+            } catch {
+                return json({ error: 'invalid json' }, 400);
+            }
+            const parsed = RoleRewardCreateSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            try {
+                repos.roleRewards.add(guildId, parsed.data.threshold, parsed.data.roleId);
+            } catch {
+                return json({ error: 'duplicate threshold' }, 409);
+            }
+            return json({ guildId, threshold: parsed.data.threshold, roleId: parsed.data.roleId }, 201);
+        }
+
+        const rewardDeleteMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/role-rewards\/([^/]+)\/?$/);
+        if (rewardDeleteMatch?.[1] && rewardDeleteMatch[2] && req.method === 'DELETE') {
+            let guildId: string;
+            try {
+                guildId = decodeURIComponent(rewardDeleteMatch[1]);
+            } catch {
+                return json({ error: 'invalid guild id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            const threshold = Number(rewardDeleteMatch[2]);
+            if (!Number.isInteger(threshold) || threshold < 1) return json({ error: 'invalid threshold' }, 400);
+            const changes = repos.roleRewards.removeByThreshold(guildId, threshold);
+            if (changes === 0) return json({ error: 'not found' }, 404);
+            return json({ deleted: true, guildId, threshold });
+        }
+
+        const bonusMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/bonus\/?$/);
+        if (bonusMatch?.[1] && req.method === 'POST') {
+            let guildId: string;
+            try {
+                guildId = decodeURIComponent(bonusMatch[1]);
+            } catch {
+                return json({ error: 'invalid guild id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (payloadTooLarge(req)) return json({ error: 'payload too large' }, 413);
+            let body: unknown;
+            try {
+                body = await req.json();
+            } catch {
+                return json({ error: 'invalid json' }, 400);
+            }
+            const parsed = BonusAdjustSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const total = repos.bonusInvites.adjust(guildId, parsed.data.userId, parsed.data.delta);
+            const validated = repos.trackedJoins.countByStatus(guildId, parsed.data.userId, 'validated');
+            return json({
+                guildId,
+                userId: parsed.data.userId,
+                delta: parsed.data.delta,
+                bonus: total,
+                validated,
+                total: total + validated,
+            });
+        }
+
+        const bonusGetMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/bonus\/([^/]+)\/?$/);
+        if (bonusGetMatch?.[1] && bonusGetMatch[2] && req.method === 'GET') {
+            let guildId: string;
+            let userId: string;
+            try {
+                guildId = decodeURIComponent(bonusGetMatch[1]);
+                userId = decodeURIComponent(bonusGetMatch[2]);
+            } catch {
+                return json({ error: 'invalid id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId) || !/^\d{17,20}$/.test(userId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const bonus = repos.bonusInvites.get(guildId, userId);
+            const validated = repos.trackedJoins.countByStatus(guildId, userId, 'validated');
+            return json({ guildId, userId, bonus, validated, total: bonus + validated });
+        }
+
+        const exportMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/export\/?$/);
+        if (exportMatch?.[1] && req.method === 'GET') {
+            let guildId: string;
+            try {
+                guildId = decodeURIComponent(exportMatch[1]);
+            } catch {
+                return json({ error: 'invalid guild id' }, 400);
+            }
+            if (!/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            const type = url.searchParams.get('type') ?? 'leaderboard';
+            if (type !== 'leaderboard' && type !== 'joins') return json({ error: 'invalid export type' }, 400);
+            const limitRaw = Number(url.searchParams.get('limit') ?? 200);
+            const max = type === 'joins' ? 5000 : 1000;
+            const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), max) : 200;
+            if (type === 'leaderboard') {
+                const rows = topInviters(db, guildId, limit);
+                const csv = toCsv(
+                    ['rank', 'userId', 'inviteCode', 'joins', 'validated', 'bonus', 'total'],
+                    rows.map((r, i) => [
+                        i + 1,
+                        r.userId,
+                        r.inviteCode,
+                        r.joins,
+                        r.validated,
+                        r.bonus,
+                        r.validated + r.bonus,
+                    ]),
+                );
+                return csvResponse(`guild-${guildId}-leaderboard.csv`, csv);
+            }
+            const rows = recentJoins(db, guildId, limit);
+            const csv = toCsv(
+                ['inviteeId', 'inviterId', 'inviteCode', 'status', 'joinedAt', 'validatedAt', 'leftAt'],
+                rows.map((r) => [
+                    r.inviteeId,
+                    r.inviterId,
+                    r.inviteCodeUsed,
+                    r.status,
+                    r.joinTimestamp,
+                    r.validationTimestamp ?? '',
+                    r.leaveTimestamp ?? '',
+                ]),
+            );
+            return csvResponse(`guild-${guildId}-joins.csv`, csv);
         }
 
         if (guildMatch?.[1]) {
@@ -429,7 +713,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 <style>
 pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .guild-item { cursor: pointer; }
-#guilds { max-height: 16rem; overflow: auto; }
+#guildList { max-height: 16rem; overflow: auto; }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -554,10 +838,56 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <div class="card-body">
       <div class="d-flex justify-content-between align-items-center mb-3">
         <h2 class="h5 card-title mb-0">Guild data</h2>
-        <button id="refreshGuildData" class="btn btn-sm btn-outline-secondary" type="button" disabled>Refresh</button>
+        <div class="d-flex gap-2">
+          <a id="exportLeaderboard" class="btn btn-sm btn-outline-secondary" href="#">CSV leaderboard</a>
+          <a id="exportJoins" class="btn btn-sm btn-outline-secondary" href="#">CSV joins</a>
+          <button id="refreshGuildData" class="btn btn-sm btn-outline-secondary" type="button" disabled>Refresh</button>
+        </div>
       </div>
       <div id="guildDataStatus" class="form-text" role="status">Select a guild.</div>
       <div id="guildData" class="d-grid gap-3"></div>
+    </div>
+  </section>
+
+  <section id="manage" data-section class="card mt-4">
+    <div class="card-body">
+      <h2 class="h5 card-title">Manage guild</h2>
+      <div class="row g-4">
+        <div class="col-md-4">
+          <h3 class="h6">Invite label</h3>
+          <form id="labelForm" class="d-grid gap-2">
+            <input id="labelCode" class="form-control form-control-sm" placeholder="invite code" />
+            <input id="labelText" class="form-control form-control-sm" placeholder="label (1-50)" maxlength="50" />
+            <input id="labelRole" class="form-control form-control-sm" placeholder="auto role id (optional)" />
+            <div class="d-flex gap-2">
+              <button class="btn btn-sm btn-primary" type="submit">Save label</button>
+              <button id="labelDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
+            </div>
+          </form>
+          <div id="labelStatus" class="form-text" role="status"></div>
+        </div>
+        <div class="col-md-4">
+          <h3 class="h6">Role reward</h3>
+          <form id="rewardForm" class="d-grid gap-2">
+            <input id="rewardThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" placeholder="threshold" />
+            <input id="rewardRole" class="form-control form-control-sm" placeholder="role id" />
+            <div class="d-flex gap-2">
+              <button class="btn btn-sm btn-primary" type="submit">Add reward</button>
+              <button id="rewardDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
+            </div>
+          </form>
+          <div id="rewardStatus" class="form-text" role="status"></div>
+        </div>
+        <div class="col-md-4">
+          <h3 class="h6">Bonus invites</h3>
+          <form id="bonusForm" class="d-grid gap-2">
+            <input id="bonusUser" class="form-control form-control-sm" placeholder="user id" />
+            <input id="bonusDelta" class="form-control form-control-sm" type="number" min="-10000" max="10000" placeholder="delta (≠0)" />
+            <button class="btn btn-sm btn-primary" type="submit">Adjust bonus</button>
+          </form>
+          <div id="bonusStatus" class="form-text" role="status"></div>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -577,7 +907,10 @@ function setStatus(id, message, isError) {
 }
 async function api(path, options) {
   const res = await fetch(path, options || {});
-  const data = await res.json().catch(() => ({ error: 'Invalid server response' }));
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('json')
+    ? await res.json().catch(() => ({ error: 'Invalid server response' }))
+    : { error: (await res.text()).slice(0, 200) || 'Request failed' };
   if (res.status === 401) {
     window.location.assign('/login');
     throw new Error('Session expired. Log in again.');
@@ -648,6 +981,7 @@ function renderGuildList() {
     btn.onclick = () => loadConfig(g);
     container.appendChild(btn);
   });
+  refreshExports();
 }
 async function loadGuilds() {
   setStatus('guildsStatus', 'Loading guilds…');
@@ -682,6 +1016,7 @@ async function loadConfig(guildId) {
     loadGuildData(guildId, seq);
   } catch (err) {
     if (seq !== selectionSeq) return;
+    if (selectedGuild) document.getElementById('configFields').disabled = false;
     setStatus('configStatus', err.message, true);
   }
 }
@@ -690,7 +1025,7 @@ function renderGuildData(data) {
   clear(container);
   const counts = data.overview.counts || {};
   const stats = el('div', 'row row-cols-2 row-cols-md-4 g-3');
-  [['Guilds','guilds'],['Invite records','invites'],['Tracked joins','trackedJoins'],['Join history','joinHistory'],['Labels','labels'],['Role rewards','roleRewards'],['Bonus invites','bonusInvites'],['Settings','settings']].forEach(([label,key]) => {
+  [['Invite records','invites'],['Tracked joins','trackedJoins'],['Join history','joinHistory'],['Labels','labels'],['Role rewards','roleRewards'],['Bonus invites','bonusInvites']].forEach(([label,key]) => {
     if (counts[key] !== undefined) stats.appendChild(statCard(label, counts[key]));
   });
   container.appendChild(stats);
@@ -825,6 +1160,58 @@ document.getElementById('guildLoadForm').onsubmit = (e) => {
   const id = document.getElementById('newGuild').value.trim();
   if (id) loadConfig(id);
 };
+function guildBase() { return selectedGuild ? '/api/guilds/' + encodeURIComponent(selectedGuild) : null; }
+function refreshExports() {
+  const base = guildBase();
+  document.getElementById('exportLeaderboard').href = base ? base + '/export?type=leaderboard' : '#';
+  document.getElementById('exportJoins').href = base ? base + '/export?type=joins' : '#';
+}
+document.getElementById('labelForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const base = guildBase();
+  if (!base) { setStatus('labelStatus', 'No guild selected', true); return; }
+  try {
+    await api(base + '/labels', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ inviteCode: document.getElementById('labelCode').value.trim(), label: document.getElementById('labelText').value.trim(), autoRoleId: document.getElementById('labelRole').value.trim() || null }) });
+    setStatus('labelStatus', 'Saved');
+    loadConfig(selectedGuild);
+  } catch (err) { setStatus('labelStatus', issuesText(err.data) || err.message, true); }
+};
+document.getElementById('labelDelete').onclick = async () => {
+  const base = guildBase();
+  const code = document.getElementById('labelCode').value.trim();
+  if (!base || !code) return;
+  if (!confirm('Delete label ' + code + '?')) return;
+  try { await api(base + '/labels/' + encodeURIComponent(code), { method: 'DELETE' }); setStatus('labelStatus', 'Deleted'); loadConfig(selectedGuild); }
+  catch (err) { setStatus('labelStatus', err.message, true); }
+};
+document.getElementById('rewardForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const base = guildBase();
+  if (!base) { setStatus('rewardStatus', 'No guild selected', true); return; }
+  try {
+    await api(base + '/role-rewards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threshold: Number(document.getElementById('rewardThreshold').value), roleId: document.getElementById('rewardRole').value.trim() }) });
+    setStatus('rewardStatus', 'Saved');
+    loadConfig(selectedGuild);
+  } catch (err) { setStatus('rewardStatus', issuesText(err.data) || err.message, true); }
+};
+document.getElementById('rewardDelete').onclick = async () => {
+  const base = guildBase();
+  const threshold = document.getElementById('rewardThreshold').value.trim();
+  if (!base || !threshold) return;
+  if (!confirm('Delete reward ' + threshold + '?')) return;
+  try { await api(base + '/role-rewards/' + encodeURIComponent(threshold), { method: 'DELETE' }); setStatus('rewardStatus', 'Deleted'); loadConfig(selectedGuild); }
+  catch (err) { setStatus('rewardStatus', err.message, true); }
+};
+document.getElementById('bonusForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const base = guildBase();
+  if (!base) { setStatus('bonusStatus', 'No guild selected', true); return; }
+  try {
+    const data = await api(base + '/bonus', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: document.getElementById('bonusUser').value.trim(), delta: Number(document.getElementById('bonusDelta').value) }) });
+    setStatus('bonusStatus', 'Total: ' + data.total);
+    loadConfig(selectedGuild);
+  } catch (err) { setStatus('bonusStatus', issuesText(err.data) || err.message, true); }
+};
 loadOverview();
 loadGuilds();
 loadSettings();
@@ -845,10 +1232,10 @@ loadSettings();
   <div class="card shadow-sm">
     <div class="card-body">
       <h1 class="h4 card-title mb-3">Invite Tracker Admin</h1>
-      ${error ? `<div class="alert alert-danger py-2">${error}</div>` : ''}
+      ${error ? `<div class="alert alert-danger py-2" role="alert">${escapeHtml(error)}</div>` : ''}
       <form method="post" action="/login">
         <label class="form-label" for="token">Hasło panelu</label>
-        <input class="form-control mb-3" id="token" name="token" type="password" autofocus required />
+        <input class="form-control mb-3" id="token" name="token" type="password" autofocus required autocomplete="current-password" />
         <button class="btn btn-primary w-100" type="submit">Zaloguj</button>
       </form>
     </div>
@@ -883,31 +1270,51 @@ loadSettings();
                 });
             }
             if (req.method === 'POST') {
+                const ip = getClientIp(req);
                 const now = Date.now();
-                loginAttempts = loginAttempts.filter((t) => now - t < 60_000);
-                if (loginAttempts.length >= 10) {
+                const attempts = (loginAttempts.get(ip) ?? []).filter((t) => now - t < 60_000);
+                if (attempts.length >= 10) {
                     return new Response(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), {
                         status: 429,
                         headers: {
                             'content-type': 'text/html; charset=utf-8',
                             'cache-control': 'no-store',
                             'retry-after': '60',
+                            'x-content-type-options': 'nosniff',
+                            'x-frame-options': 'DENY',
+                            'referrer-policy': 'no-referrer',
                         },
                     });
                 }
-                const form = await req.formData();
-                const submitted = String(form.get('token') ?? '');
+                let submitted: string;
+                try {
+                    const form = await req.formData();
+                    submitted = String(form.get('token') ?? '');
+                } catch {
+                    return new Response(loginPage('Nieprawidłowy formularz'), {
+                        status: 400,
+                        headers: {
+                            'content-type': 'text/html; charset=utf-8',
+                            'cache-control': 'no-store',
+                            'x-content-type-options': 'nosniff',
+                            'x-frame-options': 'DENY',
+                            'referrer-policy': 'no-referrer',
+                        },
+                    });
+                }
                 if (!options.token || safeEqual(submitted, options.token)) {
-                    loginAttempts = [];
+                    loginAttempts.delete(ip);
+                    const secure = url.protocol === 'https:' ? '; Secure' : '';
                     return new Response(null, {
                         status: 302,
                         headers: {
                             location: '/',
-                            'set-cookie': `admin_session=${encodeURIComponent(options.token ?? '')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
+                            'set-cookie': `admin_session=${encodeURIComponent(options.token ?? '')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secure}`,
                         },
                     });
                 }
-                loginAttempts.push(now);
+                attempts.push(now);
+                loginAttempts.set(ip, attempts.slice(-10));
                 return new Response(loginPage('Nieprawidłowe hasło'), {
                     status: 401,
                     headers: {
@@ -983,11 +1390,16 @@ export function startAdminServer(options: AdminServerOptions = {}): void {
     }
     const dbPath = options.dbPath ?? envVars.ADMIN_DB_PATH ?? envVars.DATABASE_PATH ?? './invites.db';
     const db = createDb(dbPath);
-    if (dbPath !== ':memory:' && existsSync(dbPath)) {
-        try {
-            chmodSync(dbPath, 0o600);
-        } catch {
-            console.warn('[admin] Could not set database permissions to 0600');
+    if (dbPath !== ':memory:') {
+        for (const suffix of ['', '-wal', '-shm', '-journal']) {
+            const file = `${dbPath}${suffix}`;
+            if (existsSync(file)) {
+                try {
+                    chmodSync(file, 0o600);
+                } catch {
+                    console.warn(`[admin] Could not set permissions to 0600 for ${file}`);
+                }
+            }
         }
     }
     const app = createAdminApp(db, token ? { token } : {});

@@ -129,6 +129,113 @@ describe('admin panel API', () => {
         expect(res.status).toBe(400);
     });
 
+    test('label upsert, read, delete round-trip', async () => {
+        const put = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ inviteCode: 'https://discord.gg/abc123', label: 'YouTube' }),
+            }),
+        );
+        expect(put.status).toBe(200);
+
+        const list = (await (
+            await app.fetch(new Request('http://localhost/api/guilds/123456789012345678/labels'))
+        ).json()) as { labels: Array<{ inviteCode: string; label: string }> };
+        expect(list.labels.some((l) => l.inviteCode === 'abc123' && l.label === 'YouTube')).toBe(true);
+
+        const bad = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ inviteCode: 'x', label: '' }),
+            }),
+        );
+        expect(bad.status).toBe(400);
+
+        const del = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels/abc123', { method: 'DELETE' }),
+        );
+        expect(del.status).toBe(200);
+
+        const missing = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels/abc123', { method: 'DELETE' }),
+        );
+        expect(missing.status).toBe(404);
+    });
+
+    test('role reward add, duplicate conflict, delete', async () => {
+        const add = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/role-rewards', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ threshold: 5, roleId: '123456789012345679' }),
+            }),
+        );
+        expect(add.status).toBe(201);
+
+        const dup = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/role-rewards', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ threshold: 5, roleId: '123456789012345680' }),
+            }),
+        );
+        expect(dup.status).toBe(409);
+
+        const del = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/role-rewards/5', { method: 'DELETE' }),
+        );
+        expect(del.status).toBe(200);
+    });
+
+    test('bonus adjust round-trip and validation', async () => {
+        const plus = (await (
+            await app.fetch(
+                new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ userId: '123456789012345681', delta: 3 }),
+                }),
+            )
+        ).json()) as { total: number };
+        expect(plus.total).toBe(3);
+
+        const minus = (await (
+            await app.fetch(
+                new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ userId: '123456789012345681', delta: -5 }),
+                }),
+            )
+        ).json()) as { total: number };
+        expect(minus.total).toBe(-2);
+
+        const zero = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId: '123456789012345681', delta: 0 }),
+            }),
+        );
+        expect(zero.status).toBe(400);
+    });
+
+    test('export csv endpoints', async () => {
+        const lb = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/export?type=leaderboard&limit=10'),
+        );
+        expect(lb.status).toBe(200);
+        expect(lb.headers.get('content-type')).toContain('text/csv');
+        expect(lb.headers.get('content-disposition')).toContain('leaderboard.csv');
+        const lbText = await lb.text();
+        expect(lbText.split('\n')[0]?.trim()).toBe('rank,userId,inviteCode,joins,validated,bonus,total');
+
+        const bad = await app.fetch(new Request('http://localhost/api/guilds/123456789012345678/export?type=nope'));
+        expect(bad.status).toBe(400);
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {
