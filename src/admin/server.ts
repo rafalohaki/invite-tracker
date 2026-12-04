@@ -408,6 +408,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
         return json({ error: 'not found' }, 404);
     }
 
+    const settingOptions = [...KNOWN_SETTING_KEYS].map((key) => `<option value="${key}"></option>`).join('');
     const html = `<!doctype html>
 <html lang="en" data-bs-theme="dark">
 <head>
@@ -416,8 +417,10 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 <title>Invite Tracker Admin</title>
 <link rel="stylesheet" href="/assets/bootstrap.min.css" />
 <style>
-pre.json { max-height: 420px; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; }
+pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); padding: 1rem; border-radius: .5rem; overflow-wrap: anywhere; }
 .guild-item { cursor: pointer; }
+#guilds { max-height: 16rem; overflow: auto; }
+[data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
 <body>
@@ -428,215 +431,393 @@ pre.json { max-height: 420px; overflow: auto; background: var(--bs-tertiary-bg);
   </div>
 </nav>
 <main class="container pb-5">
-  <div class="row g-4">
-    <div class="col-lg-6">
-      <div class="card h-100">
-        <div class="card-body">
-          <h2 class="h5 card-title">Global settings (Bun SQL)</h2>
-          <ul id="settings" class="list-group list-group-flush mb-3"></ul>
-          <div class="row g-2">
-            <div class="col"><input id="settingKey" class="form-control" placeholder="DISCORD_TOKEN" /></div>
-            <div class="col"><input id="settingValue" class="form-control" placeholder="value" /></div>
-            <div class="col-auto"><button id="saveSetting" class="btn btn-primary">Save</button></div>
-          </div>
-          <div id="settingsStatus" class="form-text"></div>
-        </div>
-      </div>
-    </div>
-    <div class="col-lg-6">
-      <div class="card h-100">
-        <div class="card-body">
-          <h2 class="h5 card-title">Overview</h2>
-          <pre id="overview" class="json mb-0">Loading…</pre>
-        </div>
-      </div>
-    </div>
-  </div>
+  <nav class="nav nav-pills flex-wrap gap-2 mb-4" aria-label="Sections">
+    <a class="nav-link" href="#overview">Overview</a>
+    <a class="nav-link" href="#guilds">Guilds</a>
+    <a class="nav-link" href="#config">Config</a>
+    <a class="nav-link" href="#guild-data">Guild data</a>
+    <a class="nav-link" href="#settings">Settings</a>
+  </nav>
 
-  <div class="card my-4">
+  <section id="overview" data-section class="card mb-4">
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h5 card-title mb-0">Overview</h2>
+        <button id="refreshOverview" class="btn btn-sm btn-outline-secondary" type="button">Refresh</button>
+      </div>
+      <div id="overviewStats" class="row row-cols-2 row-cols-md-4 g-3" aria-live="polite"></div>
+      <div id="overviewStatus" class="form-text" role="status"></div>
+    </div>
+  </section>
+
+  <section id="guilds" data-section class="card mb-4">
     <div class="card-body">
       <h2 class="h5 card-title">Guilds</h2>
-      <ul id="guilds" class="list-group list-group-flush mb-3"></ul>
-      <div class="row g-2">
-        <div class="col"><input id="newGuild" class="form-control" placeholder="Guild ID (17-20 digits)" /></div>
-        <div class="col-auto"><button id="loadNew" class="btn btn-secondary">Load</button></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card mb-4">
-    <div class="card-body">
-      <h2 class="h5 card-title">Config</h2>
-      <form id="configForm" class="row g-3">
-        <div class="col-md-6">
-          <label class="form-label" for="validation_period_days">Validation period (days)</label>
-          <input class="form-control" id="validation_period_days" name="validation_period_days" type="number" min="0" max="365" />
+      <input id="guildFilter" class="form-control mb-3" placeholder="Filter guilds…" aria-label="Filter guilds" />
+      <div id="guildList" class="list-group mb-3" aria-live="polite"></div>
+      <div id="guildsStatus" class="form-text" role="status"></div>
+      <form id="guildLoadForm" class="row g-2 mt-2">
+        <div class="col-12 col-sm">
+          <label class="visually-hidden" for="newGuild">Guild ID</label>
+          <input id="newGuild" class="form-control" placeholder="Guild ID (17-20 digits)" />
         </div>
-        <div class="col-md-6">
-          <label class="form-label" for="welcome_channel_id">Welcome channel ID</label>
-          <input class="form-control" id="welcome_channel_id" name="welcome_channel_id" />
-        </div>
-        <div class="col-12">
-          <label class="form-label" for="welcome_template">Welcome template</label>
-          <textarea class="form-control" id="welcome_template" name="welcome_template" rows="3"></textarea>
-        </div>
-        <div class="col-md-4">
-          <label class="form-label" for="locale">Locale</label>
-          <select class="form-select" id="locale" name="locale">
-            <option value="en">en</option>
-            <option value="custom">custom</option>
-          </select>
-        </div>
-        <div class="col-md-4">
-          <label class="form-label" for="anti_cheat_window_days">Anti-cheat window (days)</label>
-          <input class="form-control" id="anti_cheat_window_days" name="anti_cheat_window_days" type="number" min="0" max="365" />
-        </div>
-        <div class="col-md-4">
-          <label class="form-label" for="min_account_age_days">Min account age (days)</label>
-          <input class="form-control" id="min_account_age_days" name="min_account_age_days" type="number" min="0" max="365" />
-        </div>
-        <div class="col-md-6">
-          <label class="form-label" for="log_channel_id">Log channel ID</label>
-          <input class="form-control" id="log_channel_id" name="log_channel_id" />
-        </div>
-        <div class="col-12 d-flex gap-2">
-          <button type="submit" class="btn btn-primary">Save</button>
-          <button type="button" id="resetBtn" class="btn btn-outline-danger">Reset guild config</button>
+        <div class="col-12 col-sm-auto d-grid">
+          <button class="btn btn-secondary" type="submit">Load guild</button>
         </div>
       </form>
-      <div id="status" class="form-text"></div>
+    </div>
+  </section>
+
+  <div class="row g-4">
+    <div class="col-lg-7">
+      <section id="config" data-section class="card h-100">
+        <div class="card-body">
+          <h2 class="h5 card-title">Config</h2>
+          <form id="configForm">
+            <fieldset id="configFields" class="row g-3" disabled>
+              <div class="col-md-6">
+                <label class="form-label" for="validation_period_days">Validation period (days)</label>
+                <input class="form-control" id="validation_period_days" name="validation_period_days" type="number" min="0" max="365" />
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="welcome_channel_id">Welcome channel ID</label>
+                <input class="form-control" id="welcome_channel_id" name="welcome_channel_id" />
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="welcome_template">Welcome template</label>
+                <textarea class="form-control" id="welcome_template" name="welcome_template" rows="3"></textarea>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label" for="locale">Locale</label>
+                <select class="form-select" id="locale" name="locale">
+                  <option value="en">en</option>
+                  <option value="custom">custom</option>
+                </select>
+              </div>
+              <div class="col-md-4">
+                <label class="form-label" for="anti_cheat_window_days">Anti-cheat window (days)</label>
+                <input class="form-control" id="anti_cheat_window_days" name="anti_cheat_window_days" type="number" min="0" max="365" />
+              </div>
+              <div class="col-md-4">
+                <label class="form-label" for="min_account_age_days">Min account age (days)</label>
+                <input class="form-control" id="min_account_age_days" name="min_account_age_days" type="number" min="0" max="365" />
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="log_channel_id">Log channel ID</label>
+                <input class="form-control" id="log_channel_id" name="log_channel_id" />
+              </div>
+              <div class="col-12 d-flex gap-2">
+                <button type="submit" class="btn btn-primary" id="saveConfig">Save</button>
+                <button type="button" id="resetBtn" class="btn btn-outline-danger">Reset guild config</button>
+              </div>
+            </fieldset>
+          </form>
+          <div id="configStatus" class="form-text" role="status"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col-lg-5">
+      <section id="settings" data-section class="card h-100">
+        <div class="card-body">
+          <h2 class="h5 card-title">Global settings</h2>
+          <div id="settingsList" class="table-responsive mb-3"></div>
+          <form id="settingForm" class="row g-2">
+            <div class="col-12 col-sm-5">
+              <label class="visually-hidden" for="settingKey">Setting key</label>
+              <input id="settingKey" class="form-control" placeholder="DISCORD_TOKEN" list="settingKeys" autocomplete="off" />
+              <datalist id="settingKeys">${settingOptions}</datalist>
+            </div>
+            <div class="col-12 col-sm-5">
+              <label class="visually-hidden" for="settingValue">Setting value</label>
+              <input id="settingValue" class="form-control" placeholder="value" />
+            </div>
+            <div class="col-12 col-sm-2 d-grid"><button class="btn btn-primary" type="submit">Save</button></div>
+          </form>
+          <div id="settingsStatus" class="form-text" role="status"></div>
+        </div>
+      </section>
     </div>
   </div>
 
-  <div class="card">
+  <section id="guild-data" data-section class="card mt-4">
     <div class="card-body">
-      <h2 class="h5 card-title">Guild data</h2>
-      <pre id="guildData" class="json mb-0">Select a guild.</pre>
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2 class="h5 card-title mb-0">Guild data</h2>
+        <button id="refreshGuildData" class="btn btn-sm btn-outline-secondary" type="button" disabled>Refresh</button>
+      </div>
+      <div id="guildDataStatus" class="form-text" role="status">Select a guild.</div>
+      <div id="guildData" class="d-grid gap-3"></div>
     </div>
-  </div>
+  </section>
 </main>
 <script>
-function headers() {
-  return { 'content-type': 'application/json' };
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
 }
-let currentGuild = null;
-let loadedConfig = {};
-async function loadGuilds() {
-  const res = await fetch('/api/guilds', { headers: headers() });
-  const data = await res.json();
-  if (!res.ok) { document.getElementById('status').textContent = data.error || 'Failed to load guilds'; return; }
-  const ul = document.getElementById('guilds');
-  ul.innerHTML = '';
-  (data.guilds || []).forEach((g) => {
-    const li = document.createElement('li');
-    li.className = 'list-group-item list-group-item-action guild-item';
-    li.textContent = g;
-    li.tabIndex = 0;
-    li.onclick = () => loadConfig(g);
-    li.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') loadConfig(g); };
-    ul.appendChild(li);
-  });
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function setStatus(id, message, isError) {
+  const node = document.getElementById(id);
+  if (!node) return;
+  node.textContent = message || '';
+  node.className = 'form-text' + (isError ? ' text-danger' : '');
 }
-async function loadConfig(guildId) {
-  currentGuild = guildId;
-  const res = await fetch('/api/guilds/' + encodeURIComponent(guildId), { headers: headers() });
-  const data = await res.json();
+async function api(path, options) {
+  const res = await fetch(path, options || {});
+  const data = await res.json().catch(() => ({ error: 'Invalid server response' }));
+  if (res.status === 401) {
+    window.location.assign('/login');
+    throw new Error('Session expired. Log in again.');
+  }
   if (!res.ok) {
-    document.getElementById('status').textContent = data.error || 'Failed to load guild';
+    const err = new Error(data.message || data.error || 'Request failed');
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+function issuesText(data) {
+  if (!data || !data.issues) return data && data.error ? data.error : 'Validation failed';
+  return data.issues.map((i) => (i.path && i.path.length ? i.path.join('.') + ': ' : '') + i.message).join('; ');
+}
+function formatTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+}
+function statCard(label, value) {
+  const col = el('div', 'col');
+  const card = el('div', 'card h-100');
+  const body = el('div', 'card-body');
+  body.appendChild(el('div', 'fs-4 fw-semibold', value));
+  body.appendChild(el('div', 'text-body-secondary small', label));
+  card.appendChild(body); col.appendChild(card); return col;
+}
+function tableCard(title, headers, rows) {
+  const card = el('div', 'card');
+  const body = el('div', 'card-body');
+  body.appendChild(el('h3', 'h6 card-title', title));
+  if (!rows.length) {
+    body.appendChild(el('p', 'text-body-secondary mb-0', 'No data.'));
+  } else {
+    const wrap = el('div', 'table-responsive');
+    const table = el('table', 'table table-sm table-hover align-middle mb-0');
+    const thead = el('thead'); const tr = el('tr');
+    headers.forEach((h) => tr.appendChild(el('th', '', h)));
+    thead.appendChild(tr); table.appendChild(thead);
+    const tbody = el('tbody');
+    rows.forEach((row) => {
+      const tr = el('tr');
+      row.forEach((cell) => tr.appendChild(el('td', '', cell)));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody); wrap.appendChild(table); body.appendChild(wrap);
+  }
+  card.appendChild(body); return card;
+}
+let selectedGuild = null;
+let loadedConfig = {};
+let allGuilds = [];
+let selectionSeq = 0;
+function renderGuildList() {
+  const container = document.getElementById('guildList');
+  clear(container);
+  const filter = (document.getElementById('guildFilter').value || '').trim();
+  const guilds = allGuilds.filter((g) => !filter || g.includes(filter));
+  if (!guilds.length) {
+    container.appendChild(el('div', 'list-group-item text-body-secondary', allGuilds.length ? 'No guilds match filter.' : 'No guilds yet. Paste a guild ID below.'));
     return;
   }
-  const cfg = data.config || {};
-  loadedConfig = cfg;
+  guilds.forEach((g) => {
+    const btn = el('button', 'list-group-item list-group-item-action guild-item', g);
+    btn.type = 'button';
+    if (g === selectedGuild) { btn.classList.add('active'); btn.setAttribute('aria-current', 'true'); }
+    btn.onclick = () => loadConfig(g);
+    container.appendChild(btn);
+  });
+}
+async function loadGuilds() {
+  setStatus('guildsStatus', 'Loading guilds…');
+  try {
+    const data = await api('/api/guilds');
+    allGuilds = data.guilds || [];
+    renderGuildList();
+    setStatus('guildsStatus', '');
+  } catch (err) { setStatus('guildsStatus', err.message, true); }
+}
+function fillConfig(cfg) {
   const form = document.getElementById('configForm');
   for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id']) {
-    const el = form.elements.namedItem(key);
-    if (el) el.value = cfg[key] ?? '';
+    const input = form.elements.namedItem(key);
+    if (input) input.value = cfg[key] === null || cfg[key] === undefined ? '' : cfg[key];
   }
-  document.getElementById('status').textContent = 'Loaded ' + guildId;
-  loadGuildData(guildId);
 }
-document.getElementById('loadNew').onclick = () => {
-  const id = document.getElementById('newGuild').value.trim();
-  if (id) loadConfig(id);
+async function loadConfig(guildId) {
+  const seq = ++selectionSeq;
+  setStatus('configStatus', 'Loading ' + guildId + '…');
+  document.getElementById('configFields').disabled = true;
+  try {
+    const data = await api('/api/guilds/' + encodeURIComponent(guildId));
+    if (seq !== selectionSeq) return;
+    selectedGuild = guildId;
+    loadedConfig = data.config || {};
+    fillConfig(loadedConfig);
+    document.getElementById('configFields').disabled = false;
+    document.getElementById('refreshGuildData').disabled = false;
+    renderGuildList();
+    setStatus('configStatus', 'Loaded ' + guildId);
+    loadGuildData(guildId, seq);
+  } catch (err) {
+    if (seq !== selectionSeq) return;
+    setStatus('configStatus', err.message, true);
+  }
+}
+function renderGuildData(data) {
+  const container = document.getElementById('guildData');
+  clear(container);
+  const counts = data.overview.counts || {};
+  const stats = el('div', 'row row-cols-2 row-cols-md-4 g-3');
+  [['Guilds','guilds'],['Invite records','invites'],['Tracked joins','trackedJoins'],['Join history','joinHistory'],['Labels','labels'],['Role rewards','roleRewards'],['Bonus invites','bonusInvites'],['Settings','settings']].forEach(([label,key]) => {
+    if (counts[key] !== undefined) stats.appendChild(statCard(label, counts[key]));
+  });
+  container.appendChild(stats);
+  const statuses = (data.overview.statuses || []).map((s) => s.status + ': ' + s.c);
+  if (statuses.length) container.appendChild(el('div', 'text-body-secondary small', statuses.join(' · ')));
+  container.appendChild(tableCard('Top inviters', ['User', 'Code', 'Joins', 'Validated', 'Bonus'],
+    (data.invites.inviters || []).map((r) => [r.userId, r.inviteCode, r.joins, r.validated, r.bonus])));
+  container.appendChild(tableCard('Recent joins', ['Joined', 'Invitee', 'Inviter', 'Code', 'Status', 'Validated', 'Left'],
+    (data.joins.joins || []).map((r) => [formatTime(r.joinTimestamp), r.inviteeId, r.inviterId, r.inviteCodeUsed, r.status, formatTime(r.validationTimestamp), formatTime(r.leaveTimestamp)])));
+  container.appendChild(tableCard('Invite labels', ['Code', 'Label', 'Auto-role', 'Updated'],
+    (data.labels.labels || []).map((r) => [r.inviteCode, r.label, r.autoRoleId || '—', formatTime(r.updatedAt)])));
+  container.appendChild(tableCard('Role rewards', ['Threshold', 'Role ID', 'Created'],
+    (data.rewards.roleRewards || []).map((r) => [r.threshold, r.roleId, formatTime(r.createdAt)])));
+  const details = el('details');
+  details.appendChild(el('summary', 'text-body-secondary', 'Raw JSON'));
+  const pre = el('pre', 'json mt-2 mb-0', JSON.stringify(data, null, 2));
+  details.appendChild(pre); container.appendChild(details);
+}
+async function loadGuildData(guildId, seq) {
+  setStatus('guildDataStatus', 'Loading guild data…');
+  const base = '/api/guilds/' + encodeURIComponent(guildId);
+  try {
+    const [overview, invites, joins, labels, rewards] = await Promise.all([
+      api(base + '/overview'),
+      api(base + '/invites?limit=25'),
+      api(base + '/joins?limit=25'),
+      api(base + '/labels'),
+      api(base + '/role-rewards'),
+    ]);
+    if (seq !== selectionSeq) return;
+    renderGuildData({ overview, invites, joins, labels, rewards });
+    setStatus('guildDataStatus', '');
+  } catch (err) {
+    if (seq !== selectionSeq) return;
+    setStatus('guildDataStatus', err.message, true);
+  }
+}
+function renderOverview(data) {
+  const container = document.getElementById('overviewStats');
+  clear(container);
+  const counts = data.counts || {};
+  const labels = { guilds:'Guilds', invites:'Invite records', trackedJoins:'Tracked joins', joinHistory:'Join history', labels:'Labels', roleRewards:'Role rewards', bonusInvites:'Bonus invites', settings:'Settings' };
+  Object.keys(labels).forEach((key) => { if (counts[key] !== undefined) container.appendChild(statCard(labels[key], counts[key])); });
+}
+async function loadOverview() {
+  setStatus('overviewStatus', 'Loading overview…');
+  try { const data = await api('/api/overview'); renderOverview(data); setStatus('overviewStatus', ''); }
+  catch (err) { setStatus('overviewStatus', err.message, true); }
+}
+function renderSettings(settings) {
+  const container = document.getElementById('settingsList');
+  clear(container);
+  if (!settings.length) {
+    container.appendChild(el('p', 'text-body-secondary mb-0', 'No database overrides. Environment defaults apply.'));
+    return;
+  }
+  const table = el('table', 'table table-sm align-middle mb-0');
+  const thead = el('thead'); const tr = el('tr');
+  ['Key','Value','Updated',''].forEach((h) => tr.appendChild(el('th', '', h)));
+  thead.appendChild(tr); table.appendChild(thead);
+  const tbody = el('tbody');
+  settings.forEach((s) => {
+    const row = el('tr');
+    row.appendChild(el('td', 'font-monospace text-break', s.key));
+    row.appendChild(el('td', 'text-break', s.value));
+    row.appendChild(el('td', 'text-body-secondary small', formatTime(s.updatedAt)));
+    const action = el('td');
+    const btn = el('button', 'btn btn-sm btn-outline-danger', 'Delete');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Delete ' + s.key);
+    btn.onclick = async () => {
+      if (!confirm('Delete setting ' + s.key + '?')) return;
+      try { await api('/api/settings/' + encodeURIComponent(s.key), { method: 'DELETE' }); loadSettings(); }
+      catch (err) { setStatus('settingsStatus', err.message, true); }
+    };
+    action.appendChild(btn); row.appendChild(action); tbody.appendChild(row);
+  });
+  table.appendChild(tbody); container.appendChild(table);
+}
+async function loadSettings() {
+  setStatus('settingsStatus', 'Loading settings…');
+  try { const data = await api('/api/settings'); renderSettings(data.settings || []); setStatus('settingsStatus', ''); }
+  catch (err) { setStatus('settingsStatus', err.message, true); }
+}
+document.getElementById('settingForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const key = document.getElementById('settingKey').value.trim();
+  const value = document.getElementById('settingValue').value;
+  try {
+    await api('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, value }) });
+    document.getElementById('settingKey').value = '';
+    document.getElementById('settingValue').value = '';
+    setStatus('settingsStatus', 'Saved ' + key);
+    loadSettings();
+  } catch (err) { setStatus('settingsStatus', issuesText(err.data) || err.message, true); }
 };
 document.getElementById('configForm').onsubmit = async (e) => {
   e.preventDefault();
-  if (!currentGuild) { document.getElementById('status').textContent = 'No guild selected'; return; }
+  if (!selectedGuild) { setStatus('configStatus', 'No guild selected', true); return; }
   const form = e.target;
   const payload = {};
   for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id']) {
     const v = form.elements.namedItem(key).value;
-    const original = loadedConfig[key] ?? '';
+    const original = loadedConfig[key] === null || loadedConfig[key] === undefined ? '' : loadedConfig[key];
     if (String(original) !== String(v)) payload[key] = v === '' ? null : v;
   }
-  const res = await fetch('/api/guilds/' + encodeURIComponent(currentGuild), {
-    method: 'PUT', headers: headers(), body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  document.getElementById('status').textContent = res.ok ? 'Saved' : (data.error || 'Error');
-  if (res.ok) { loadedConfig = data.config; loadGuilds(); }
+  const btn = document.getElementById('saveConfig');
+  btn.disabled = true;
+  try {
+    const data = await api('/api/guilds/' + encodeURIComponent(selectedGuild), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    loadedConfig = data.config || loadedConfig;
+    fillConfig(loadedConfig);
+    setStatus('configStatus', 'Saved');
+  } catch (err) { setStatus('configStatus', issuesText(err.data) || err.message, true); }
+  finally { btn.disabled = false; }
 };
 document.getElementById('resetBtn').onclick = async () => {
-  if (!currentGuild) return;
+  if (!selectedGuild) return;
   if (!confirm('Reset guild config to defaults?')) return;
-  const res = await fetch('/api/guilds/' + encodeURIComponent(currentGuild), { method: 'DELETE', headers: headers() });
-  const data = await res.json();
-  document.getElementById('status').textContent = res.ok ? 'Reset' : (data.error || 'Error');
-  if (res.ok) { loadedConfig = {}; loadConfig(currentGuild); loadGuilds(); }
-};
-async function loadSettings() {
-  const res = await fetch('/api/settings', { headers: headers() });
-  const data = await res.json();
-  if (!res.ok) { document.getElementById('settingsStatus').textContent = data.error || 'Failed to load settings'; return; }
-  const ul = document.getElementById('settings');
-  ul.innerHTML = '';
-  (data.settings || []).forEach((s) => {
-    const li = document.createElement('li');
-    li.className = 'list-group-item d-flex justify-content-between align-items-center';
-    li.textContent = s.key + ' = ' + s.value;
-    const btn = document.createElement('button');
-    btn.textContent = 'Delete';
-    btn.className = 'btn btn-sm btn-outline-danger';
-    btn.onclick = async () => {
-      const del = await fetch('/api/settings/' + encodeURIComponent(s.key), { method: 'DELETE', headers: headers() });
-      if (!del.ok) { const err = await del.json(); document.getElementById('settingsStatus').textContent = err.error || 'Delete failed'; return; }
-      loadSettings();
-    };
-    li.appendChild(btn);
-    ul.appendChild(li);
-  });
-}
-async function loadOverview() {
-  const res = await fetch('/api/overview', { headers: headers() });
-  const data = await res.json();
-  document.getElementById('overview').textContent = res.ok ? JSON.stringify(data, null, 2) : (data.error || 'Failed to load overview');
-}
-async function loadGuildData(guildId) {
-  const base = '/api/guilds/' + encodeURIComponent(guildId);
   try {
-    const [overview, invites, joins, labels, rewards] = await Promise.all([
-      fetch(base + '/overview', { headers: headers() }).then((r) => r.json()),
-      fetch(base + '/invites?limit=25', { headers: headers() }).then((r) => r.json()),
-      fetch(base + '/joins?limit=25', { headers: headers() }).then((r) => r.json()),
-      fetch(base + '/labels', { headers: headers() }).then((r) => r.json()),
-      fetch(base + '/role-rewards', { headers: headers() }).then((r) => r.json()),
-    ]);
-    document.getElementById('guildData').textContent = JSON.stringify({ overview, invites, joins, labels, rewards }, null, 2);
-  } catch (err) {
-    document.getElementById('guildData').textContent = 'Failed to load guild data: ' + err;
-  }
-}
-document.getElementById('saveSetting').onclick = async () => {
-  const key = document.getElementById('settingKey').value.trim();
-  const value = document.getElementById('settingValue').value;
-  const res = await fetch('/api/settings', { method: 'PUT', headers: headers(), body: JSON.stringify({ key, value }) });
-  const data = await res.json();
-  document.getElementById('settingsStatus').textContent = res.ok ? 'Saved ' + data.key : (data.error + (data.issues ? ': ' + JSON.stringify(data.issues) : '') || 'Error');
-  if (res.ok) { document.getElementById('settingKey').value = ''; document.getElementById('settingValue').value = ''; loadSettings(); }
+    await api('/api/guilds/' + encodeURIComponent(selectedGuild), { method: 'DELETE' });
+    loadedConfig = {};
+    setStatus('configStatus', 'Reset');
+    loadConfig(selectedGuild);
+  } catch (err) { setStatus('configStatus', err.message, true); }
 };
-loadSettings();
+document.getElementById('refreshOverview').onclick = loadOverview;
+document.getElementById('refreshGuildData').onclick = () => { if (selectedGuild) loadConfig(selectedGuild); };
+document.getElementById('guildFilter').oninput = renderGuildList;
+document.getElementById('guildLoadForm').onsubmit = (e) => {
+  e.preventDefault();
+  const id = document.getElementById('newGuild').value.trim();
+  if (id) loadConfig(id);
+};
 loadOverview();
 loadGuilds();
+loadSettings();
 </script>
 </body>
 </html>`;
