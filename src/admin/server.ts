@@ -5,9 +5,14 @@ import { z } from 'zod';
 import { validateEnvSetting } from '@/config/env.ts';
 import { KNOWN_SETTING_KEYS } from '@/config/settings.ts';
 import { createDb } from '@/db/client.ts';
+import type { EventInput, EventPatch, EventSeriesInput, EventSeriesPatch } from '@/db/repositories/events.ts';
 import type { ConfigKey } from '@/db/repositories/guild-config.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
+import { getEventRanking } from '@/services/event-ranking.ts';
+import { prepareEventAwards } from '@/services/event-rewards.ts';
+import type { EventSeriesRow } from '@/types/db.ts';
 import { toCsv } from '@/utils/csv.ts';
+import { nextMonthlyStartUtc } from '@/utils/time.ts';
 
 interface AdminEnv {
     DISCORD_TOKEN?: string;
@@ -79,6 +84,27 @@ function rateLimited(message = 'too many attempts, try again later'): Response {
 function payloadTooLarge(req: Request): boolean {
     const contentLength = Number(req.headers.get('content-length') ?? 0);
     return Number.isFinite(contentLength) && contentLength > 1_000_000;
+}
+
+async function parseJsonBody(req: Request): Promise<unknown | Response> {
+    if (payloadTooLarge(req)) return json({ error: 'payload too large' }, 413);
+    try {
+        return await req.json();
+    } catch {
+        return json({ error: 'invalid json' }, 400);
+    }
+}
+
+function decodePathId(value: string): string | null {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return null;
+    }
+}
+
+function isUuid(value: string): boolean {
+    return z.uuid().safeParse(value).success;
 }
 
 function unauthorized(): Response {
@@ -343,6 +369,99 @@ function roleRewards(db: Database, guildId: string) {
         .all(guildId);
 }
 
+const SnowflakeSchema = z.string().regex(/^\d{17,20}$/);
+const EventTypeSchema = z.enum(['contest', 'milestone', 'custom']);
+const EventCadenceSchema = z.enum(['monthly', 'none']);
+const EventStatusSchema = z.enum(['scheduled', 'active', 'ended', 'cancelled']);
+const AwardStatusSchema = z.enum(['pending', 'granted', 'failed', 'revoked']);
+const IsoUtcSchema = z.iso.datetime({ offset: true }).transform((v) => new Date(v).toISOString());
+
+const EventFields = {
+    name: z.string().trim().min(1).max(100),
+    type: EventTypeSchema,
+    startsAt: IsoUtcSchema,
+    endsAt: IsoUtcSchema,
+    threshold: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    topN: z.number().int().min(1).max(100).nullable().optional(),
+    rewardRoleId: SnowflakeSchema.nullable().optional(),
+    rewardBonusInvites: z.number().int().min(0).max(10_000).optional(),
+    announceChannelId: SnowflakeSchema.nullable().optional(),
+};
+const EventCreateSchema = z
+    .object(EventFields)
+    .strict()
+    .superRefine((value, ctx) => {
+        if (Date.parse(value.startsAt) >= Date.parse(value.endsAt)) {
+            ctx.addIssue({ code: 'custom', path: ['endsAt'], message: 'endsAt must be after startsAt' });
+        }
+        const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
+        const hasCriteria = value.threshold != null || value.topN != null;
+        if (hasReward && !hasCriteria) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['threshold'],
+                message: 'threshold or topN is required when rewards are configured',
+            });
+        }
+    });
+const EventPatchSchema = z
+    .object(EventFields)
+    .partial()
+    .strict()
+    .refine((value) => Object.keys(value).length > 0, 'empty patch');
+const EventEntrySchema = z
+    .object({
+        score: z.number().int().min(-1_000_000).max(1_000_000),
+        note: z.string().max(500).nullable().optional(),
+    })
+    .strict();
+const SeriesFields = {
+    name: z.string().trim().min(1).max(100),
+    type: EventTypeSchema,
+    cadence: EventCadenceSchema,
+    dayOfMonth: z.number().int().min(1).max(28).nullable().optional(),
+    durationDays: z.number().int().min(1).max(365),
+    threshold: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    topN: z.number().int().min(1).max(100).nullable().optional(),
+    rewardRoleId: SnowflakeSchema.nullable().optional(),
+    rewardBonusInvites: z.number().int().min(0).max(10_000).optional(),
+    announceChannelId: SnowflakeSchema.nullable().optional(),
+    active: z.boolean().optional(),
+};
+const SeriesCreateSchema = z
+    .object(SeriesFields)
+    .strict()
+    .superRefine((value, ctx) => {
+        if (value.cadence === 'monthly' && value.dayOfMonth == null) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['dayOfMonth'],
+                message: 'dayOfMonth is required for monthly cadence',
+            });
+        }
+        if (value.cadence === 'none' && value.dayOfMonth != null) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['dayOfMonth'],
+                message: 'dayOfMonth must be null when cadence is none',
+            });
+        }
+        const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
+        const hasCriteria = value.threshold != null || value.topN != null;
+        if (hasReward && !hasCriteria) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['threshold'],
+                message: 'threshold or topN is required when rewards are configured',
+            });
+        }
+    });
+const SeriesPatchSchema = z
+    .object(SeriesFields)
+    .partial()
+    .strict()
+    .refine((value) => Object.keys(value).length > 0, 'empty patch');
+
 export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const repos = createRepositories(db);
     const loginAttempts = new Map<string, number[]>();
@@ -390,7 +509,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     }
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
-        if (['POST', 'PUT', 'DELETE'].includes(req.method)) {
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
             if (!sameOrigin(req, url)) {
                 return json({ error: 'invalid origin' }, 403);
             }
@@ -527,6 +646,270 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
         if (url.pathname === '/api/guilds' && req.method === 'GET') {
             return json({ guilds: listGuildIds(db) });
+        }
+
+        // ------------------------------------------------------------- events
+
+        const seriesBaseMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/event-series\/?$/);
+        if (seriesBaseMatch?.[1] && (req.method === 'GET' || req.method === 'POST')) {
+            const guildId = decodePathId(seriesBaseMatch[1]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (req.method === 'GET') {
+                return json({ guildId, series: repos.events.listSeries(guildId) });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = SeriesCreateSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            let series: EventSeriesRow;
+            try {
+                series = repos.events.createSeries(guildId, parsed.data as EventSeriesInput);
+            } catch (err) {
+                return json(
+                    { error: 'series create failed', message: err instanceof Error ? err.message : String(err) },
+                    409,
+                );
+            }
+            const now = new Date();
+            const startsAt =
+                series.cadence === 'monthly'
+                    ? nextMonthlyStartUtc(series.dayOfMonth ?? 1, series.durationDays, now)
+                    : now.toISOString();
+            const endsAt = new Date(Date.parse(startsAt) + series.durationDays * 86_400_000).toISOString();
+            try {
+                const event = repos.events.createEvent(guildId, {
+                    seriesId: series.id,
+                    name: series.name,
+                    type: series.type,
+                    startsAt,
+                    endsAt,
+                    threshold: series.threshold,
+                    topN: series.topN,
+                    rewardRoleId: series.rewardRoleId,
+                    rewardBonusInvites: series.rewardBonusInvites,
+                    announceChannelId: series.announceChannelId,
+                });
+                return json({ guildId, series, event }, 201);
+            } catch (err) {
+                repos.events.deleteSeries(guildId, series.id);
+                return json(
+                    { error: 'series event create failed', message: err instanceof Error ? err.message : String(err) },
+                    500,
+                );
+            }
+        }
+
+        const seriesOneMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/event-series\/([^/]+)\/?$/);
+        if (seriesOneMatch?.[1] && seriesOneMatch[2] && (req.method === 'PATCH' || req.method === 'DELETE')) {
+            const guildId = decodePathId(seriesOneMatch[1]);
+            const seriesId = decodePathId(seriesOneMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !seriesId || !isUuid(seriesId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            if (req.method === 'DELETE') {
+                const changes = repos.events.deleteSeries(guildId, seriesId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, seriesId });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = SeriesPatchSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const series = repos.events.updateSeries(guildId, seriesId, parsed.data as EventSeriesPatch);
+            if (!series) return json({ error: 'not found' }, 404);
+            return json({ guildId, series });
+        }
+
+        const eventsBaseMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/?$/);
+        if (eventsBaseMatch?.[1] && (req.method === 'GET' || req.method === 'POST')) {
+            const guildId = decodePathId(eventsBaseMatch[1]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (req.method === 'GET') {
+                const statusRaw = url.searchParams.get('status');
+                const typeRaw = url.searchParams.get('type');
+                if (statusRaw && !EventStatusSchema.safeParse(statusRaw).success) {
+                    return json({ error: 'invalid status' }, 400);
+                }
+                if (typeRaw && !EventTypeSchema.safeParse(typeRaw).success) {
+                    return json({ error: 'invalid type' }, 400);
+                }
+                return json({
+                    guildId,
+                    events: repos.events.listEvents(guildId, {
+                        status: (statusRaw as never) ?? undefined,
+                        type: (typeRaw as never) ?? undefined,
+                    }),
+                });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = EventCreateSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const event = repos.events.createEvent(guildId, parsed.data as EventInput);
+            return json({ guildId, event }, 201);
+        }
+
+        const eventActionMatch = url.pathname.match(
+            /^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/(start|end|cancel|apply-rewards|leaderboard|awards)\/?$/,
+        );
+        if (eventActionMatch?.[1] && eventActionMatch[2] && eventActionMatch[3]) {
+            const guildId = decodePathId(eventActionMatch[1]);
+            const eventId = decodePathId(eventActionMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !eventId || !isUuid(eventId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const action = eventActionMatch[3];
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+
+            if (action === 'leaderboard' && req.method === 'GET') {
+                const ranking = getEventRanking(repos.events, guildId, eventId);
+                if (!ranking) return json({ error: 'not found' }, 404);
+                return json({
+                    eventId,
+                    type: event.type,
+                    generatedAt: new Date().toISOString(),
+                    entries: ranking.entries,
+                    qualifiers: ranking.qualifiers,
+                });
+            }
+
+            if (action === 'awards' && req.method === 'GET') {
+                const statusRaw = url.searchParams.get('status');
+                if (statusRaw && !AwardStatusSchema.safeParse(statusRaw).success) {
+                    return json({ error: 'invalid award status' }, 400);
+                }
+                const awards = repos.events.listAwards(guildId, eventId, statusRaw ? (statusRaw as never) : undefined);
+                return json({
+                    eventId,
+                    counts: repos.events.countAwardsByStatus(guildId, eventId),
+                    awards,
+                });
+            }
+
+            if (req.method !== 'POST') return json({ error: 'invalid method' }, 405);
+            const now = new Date().toISOString();
+            if (action === 'start') {
+                if (event.status !== 'scheduled') return json({ error: 'event not scheduled' }, 409);
+                if (Date.parse(event.startsAt) > Date.now()) return json({ error: 'event not due' }, 409);
+                if (Date.parse(event.endsAt) <= Date.now()) return json({ error: 'event expired' }, 409);
+                const started = repos.events.startEvent(guildId, eventId, now);
+                if (!started) return json({ error: 'event state changed' }, 409);
+                return json({ guildId, event: started });
+            }
+            if (action === 'end') {
+                if (event.status !== 'active') return json({ error: 'event not active' }, 409);
+                const ended = repos.events.endEvent(guildId, eventId, now);
+                if (!ended) return json({ error: 'event state changed' }, 409);
+                const prepared = prepareEventAwards(repos.events, guildId, eventId);
+                return json({ guildId, event: ended, prepared });
+            }
+            if (action === 'cancel') {
+                if (event.status !== 'scheduled' && event.status !== 'active') {
+                    return json({ error: 'event already closed' }, 409);
+                }
+                const cancelled = repos.events.cancelEvent(guildId, eventId, now);
+                if (!cancelled) return json({ error: 'event state changed' }, 409);
+                return json({ guildId, event: cancelled });
+            }
+            if (action === 'apply-rewards') {
+                if (event.status !== 'ended') return json({ error: 'event not ended' }, 409);
+                const prepared = prepareEventAwards(repos.events, guildId, eventId);
+                return json({
+                    eventId,
+                    prepared,
+                    awards: repos.events.listAwards(guildId, eventId),
+                    counts: repos.events.countAwardsByStatus(guildId, eventId),
+                });
+            }
+        }
+
+        const eventEntryMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/entries\/([^/]+)\/?$/);
+        if (
+            eventEntryMatch?.[1] &&
+            eventEntryMatch[2] &&
+            eventEntryMatch[3] &&
+            (req.method === 'PUT' || req.method === 'DELETE')
+        ) {
+            const guildId = decodePathId(eventEntryMatch[1]);
+            const eventId = decodePathId(eventEntryMatch[2]);
+            const userId = decodePathId(eventEntryMatch[3]);
+            if (
+                !guildId ||
+                !/^\d{17,20}$/.test(guildId) ||
+                !eventId ||
+                !isUuid(eventId) ||
+                !userId ||
+                !/^\d{17,20}$/.test(userId)
+            ) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+            if (event.type !== 'custom') return json({ error: 'not a custom event' }, 409);
+            if (event.status === 'ended' || event.status === 'cancelled') {
+                return json({ error: 'event closed' }, 409);
+            }
+            if (req.method === 'DELETE') {
+                const changes = repos.events.removeEntry(eventId, userId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, eventId, userId });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = EventEntrySchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const entry = repos.events.upsertEntry(eventId, userId, parsed.data.score, parsed.data.note ?? null);
+            return json({ guildId, eventId, entry });
+        }
+
+        const eventOneMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/?$/);
+        if (eventOneMatch?.[1] && eventOneMatch[2]) {
+            const guildId = decodePathId(eventOneMatch[1]);
+            const eventId = decodePathId(eventOneMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !eventId || !isUuid(eventId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+            if (req.method === 'GET') return json({ guildId, event });
+            if (req.method === 'DELETE') {
+                if (event.status !== 'scheduled') return json({ error: 'only scheduled events can be deleted' }, 409);
+                if (Date.parse(event.startsAt) <= Date.now()) return json({ error: 'event already due' }, 409);
+                if (
+                    repos.events.listEntries(eventId).length > 0 ||
+                    repos.events.listAwards(guildId, eventId).length > 0
+                ) {
+                    return json({ error: 'event has data' }, 409);
+                }
+                const changes = repos.events.deleteEvent(guildId, eventId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, eventId });
+            }
+            if (req.method === 'PATCH') {
+                if (event.status !== 'scheduled') return json({ error: 'event locked' }, 409);
+                const body = await parseJsonBody(req);
+                if (body instanceof Response) return body;
+                const parsed = EventPatchSchema.safeParse(body);
+                if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+                const merged = { ...event, ...parsed.data };
+                const mergedStartsAt = merged.startsAt ?? event.startsAt;
+                const mergedEndsAt = merged.endsAt ?? event.endsAt;
+                if (Date.parse(mergedStartsAt) >= Date.parse(mergedEndsAt)) {
+                    return json({ error: 'validation', message: 'endsAt must be after startsAt' }, 400);
+                }
+                const hasReward = merged.rewardRoleId != null || (merged.rewardBonusInvites ?? 0) > 0;
+                const hasCriteria = merged.threshold != null || merged.topN != null;
+                if (hasReward && !hasCriteria) {
+                    return json(
+                        { error: 'validation', message: 'threshold or topN is required when rewards are configured' },
+                        400,
+                    );
+                }
+                const updated = repos.events.updateEvent(guildId, eventId, parsed.data as EventPatch);
+                if (!updated) return json({ error: 'event locked' }, 409);
+                return json({ guildId, event: updated });
+            }
         }
 
         const labelMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/labels\/?$/);

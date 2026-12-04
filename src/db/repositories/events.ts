@@ -288,6 +288,14 @@ export class EventRepository {
         );
     }
 
+    deleteEvent(guildId: string, eventId: string): number {
+        return Number(
+            this.db
+                .query("DELETE FROM Events WHERE guildId = ? AND id = ? AND status = 'scheduled'")
+                .run(guildId, eventId).changes,
+        );
+    }
+
     cancelEvent(guildId: string, eventId: string, atIso: string): EventRow | null {
         const at = iso(atIso);
         return (
