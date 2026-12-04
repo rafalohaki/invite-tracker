@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import type { Repositories } from '@/types/discord.ts';
 import { AppSettingsRepository } from './app-settings.ts';
 import { BonusInvitesRepository } from './bonus-invites.ts';
+import { EventRepository } from './events.ts';
 import { GuildConfigRepository } from './guild-config.ts';
 import { InviteLabelsRepository } from './invite-labels.ts';
 import { JoinHistoryRepository } from './join-history.ts';
@@ -24,6 +25,7 @@ export function createRepositories(db: Database): Repositories {
         roleRewards: new RoleRewardsRepository(db),
         joinHistory: new JoinHistoryRepository(db),
         bonusInvites: new BonusInvitesRepository(db),
+        events: new EventRepository(db),
         inviteLabels: new InviteLabelsRepository(db),
     };
 }

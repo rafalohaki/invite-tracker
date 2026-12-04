@@ -84,3 +84,75 @@ export interface LabelSourceStatRow {
     label: string;
     count: number;
 }
+
+export type EventType = 'contest' | 'milestone' | 'custom';
+export type EventCadence = 'monthly' | 'none';
+export type EventStatus = 'scheduled' | 'active' | 'ended' | 'cancelled';
+export type EventAwardType = 'role' | 'bonus';
+export type EventAwardStatus = 'pending' | 'granted' | 'failed' | 'revoked';
+
+export interface EventSeriesRow {
+    id: string;
+    guildId: string;
+    name: string;
+    type: EventType;
+    cadence: EventCadence;
+    dayOfMonth: number | null;
+    durationDays: number;
+    threshold: number | null;
+    topN: number | null;
+    rewardRoleId: string | null;
+    rewardBonusInvites: number;
+    announceChannelId: string | null;
+    active: 0 | 1;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface EventRow {
+    id: string;
+    seriesId: string | null;
+    guildId: string;
+    name: string;
+    type: EventType;
+    status: EventStatus;
+    startsAt: string;
+    endsAt: string;
+    threshold: number | null;
+    topN: number | null;
+    rewardRoleId: string | null;
+    rewardBonusInvites: number;
+    announceChannelId: string | null;
+    awardsPreparedAt: string | null;
+    announcedStartAt: string | null;
+    announcedEndAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface EventEntryRow {
+    eventId: string;
+    userId: string;
+    score: number;
+    note: string | null;
+    updatedAt: string;
+}
+
+export interface EventAwardRow {
+    id: string;
+    eventId: string;
+    guildId: string;
+    userId: string;
+    awardType: EventAwardType;
+    roleId: string | null;
+    amount: number | null;
+    status: EventAwardStatus;
+    reason: string | null;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface EventLeaderboardRow {
+    userId: string;
+    score: number;
+}

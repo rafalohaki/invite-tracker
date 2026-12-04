@@ -44,3 +44,9 @@ export const INITIAL_VALIDATION_DELAY_MS = 2 * 60 * 1000;
 
 /** Discord API limit on bulk member fetch (`guild.members.fetch({ user: ids })`). */
 export const MEMBER_FETCH_CHUNK_SIZE = 100;
+
+/** Event lifecycle sweep interval. */
+export const EVENT_SCHEDULER_INTERVAL_MS = 5 * 60 * 1000;
+
+/** Initial event sweep delay after ready; lets Discord caches settle. */
+export const INITIAL_EVENT_DELAY_MS = 30 * 1000;

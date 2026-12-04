@@ -115,3 +115,14 @@ Zasady każdej fazy: audyt → fix → `bun run verify` (typecheck + lint + test
 ## Faza 20 — Docs + sekret rotacja
 - TODO: README: ADMIN_TOKEN rotacja, `ADMIN_HOST=0.0.0.0` tylko za reverse proxy, backup `invites.db`, zmiana Pakiet12.
 - Verify: docs zgodne z kodem, sekret zmieniony po testach live.
+
+## Event engine (poza 20 fazami)
+
+- [x] Schema, typy, repozytorium eventów.
+- [x] Ranking contest/milestone/custom.
+- [x] Nagrody role/bonus + idempotencja.
+- [x] Scheduler, cykl miesięczny, revoke ról.
+- [x] Admin API eventów.
+- [x] Panel: lista, create/edit/duplicate, akcje, ranking, awards.
+- [x] Integracja ready/shutdown/guild-delete.
+- [ ] Live deploy i smoke na Calagopus.

@@ -507,6 +507,10 @@ describe('admin panel API', () => {
         expect(html).toContain('id="settingKey"');
         expect(html).toContain('DISCORD_TOKEN — Discord bot token');
         expect(html).toContain('CLIENT_ID — Discord application ID');
+        expect(html).toContain('id="events"');
+        expect(html).toContain('id="eventDialog"');
+        expect(html).toContain('id="eventForm"');
+        expect(html).toContain('id="eventsList"');
     });
 
     test('creates, reads, partially updates and deletes guild config', async () => {

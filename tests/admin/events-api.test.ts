@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { createAdminApp } from '@/admin/server.ts';
+import { createTestDb } from '../helpers/in-memory-db.ts';
+
+const G = '123456789012345678';
+const ROLE = '123456789012345679';
+const CHANNEL = '123456789012345680';
+
+function authed(url: string, init: RequestInit = {}): Request {
+    return new Request(url, {
+        ...init,
+        headers: { cookie: 'admin_session=secret', 'content-type': 'application/json', ...(init.headers ?? {}) },
+    });
+}
+
+describe('admin event API', () => {
+    let app: ReturnType<typeof createAdminApp>;
+
+    beforeEach(() => {
+        app = createAdminApp(createTestDb(), { token: 'secret' });
+    });
+
+    async function createEvent(body: Record<string, unknown>) {
+        return app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: 'Event',
+                    type: 'contest',
+                    startsAt: '2026-12-01T00:00:00.000Z',
+                    endsAt: '2026-12-31T00:00:00.000Z',
+                    ...body,
+                }),
+            }),
+        );
+    }
+
+    test('requires auth for event routes', async () => {
+        const res = await app.fetch(
+            new Request(`http://localhost/api/guilds/${G}/events`, {
+                headers: { cookie: 'admin_session=wrong' },
+            }),
+        );
+        expect(res.status).toBe(401);
+    });
+
+    test('creates, lists, reads and patches scheduled events', async () => {
+        const created = await createEvent({ topN: 3, rewardRoleId: ROLE, rewardBonusInvites: 2 });
+        expect(created.status).toBe(201);
+        const data = (await created.json()) as { event: { id: string; status: string } };
+        expect(data.event.status).toBe('scheduled');
+
+        const list = await app.fetch(authed(`http://localhost/api/guilds/${G}/events`));
+        expect(list.status).toBe(200);
+        expect(((await list.json()) as { events: unknown[] }).events).toHaveLength(1);
+
+        const patch = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ name: 'Renamed' }),
+            }),
+        );
+        expect(patch.status).toBe(200);
+        expect(((await patch.json()) as { event: { name: string } }).event.name).toBe('Renamed');
+    });
+
+    test('rejects immutable type changes through PATCH', async () => {
+        const created = await createEvent({ topN: 1 });
+        const data = (await created.json()) as { event: { id: string } };
+        const res = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ type: 'milestone' }),
+            }),
+        );
+        expect(res.status).toBe(400);
+    });
+
+    test('rejects invalid event dates and missing reward criteria', async () => {
+        const badDates = await createEvent({ endsAt: '2026-11-01T00:00:00.000Z', topN: 1 });
+        expect(badDates.status).toBe(400);
+
+        const noCriteria = await createEvent({ rewardRoleId: ROLE });
+        expect(noCriteria.status).toBe(400);
+    });
+
+    test('starts due events, ends them and applies awards idempotently', async () => {
+        const created = await createEvent({ topN: 1, rewardBonusInvites: 2 });
+        const data = (await created.json()) as { event: { id: string } };
+        const start = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/start`, { method: 'POST' }),
+        );
+        expect(start.status).toBe(200);
+
+        const end = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/end`, { method: 'POST' }),
+        );
+        expect(end.status).toBe(200);
+
+        const apply = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/apply-rewards`, {
+                method: 'POST',
+            }),
+        );
+        expect(apply.status).toBe(200);
+        const second = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/apply-rewards`, {
+                method: 'POST',
+            }),
+        );
+        expect(second.status).toBe(200);
+        const body = (await second.json()) as { awards: unknown[] };
+        expect(body.awards).toHaveLength(0);
+    });
+
+    test('custom entries and leaderboard', async () => {
+        const created = await createEvent({ type: 'custom', topN: 1 });
+        const data = (await created.json()) as { event: { id: string } };
+        const put = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/entries/${ROLE}`, {
+                method: 'PUT',
+                body: JSON.stringify({ score: 7, note: 'manual' }),
+            }),
+        );
+        expect(put.status).toBe(200);
+
+        const board = await app.fetch(authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/leaderboard`));
+        const body = (await board.json()) as { entries: Array<{ rank: number; userId: string; score: number }> };
+        expect(body.entries).toEqual([{ rank: 1, userId: ROLE, score: 7 }]);
+    });
+
+    test('creates a monthly series with the first event', async () => {
+        const res = await app.fetch(
+            authed(`http://localhost/api/guilds/${G}/event-series`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    name: 'Monthly',
+                    type: 'milestone',
+                    cadence: 'monthly',
+                    dayOfMonth: 1,
+                    durationDays: 28,
+                    threshold: 2,
+                    rewardRoleId: ROLE,
+                    announceChannelId: CHANNEL,
+                }),
+            }),
+        );
+        expect(res.status).toBe(201);
+        const body = (await res.json()) as { series: { id: string }; event: { seriesId: string } };
+        expect(body.event.seriesId).toBe(body.series.id);
+    });
+});

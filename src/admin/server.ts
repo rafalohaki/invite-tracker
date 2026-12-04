@@ -5,9 +5,14 @@ import { z } from 'zod';
 import { validateEnvSetting } from '@/config/env.ts';
 import { KNOWN_SETTING_KEYS } from '@/config/settings.ts';
 import { createDb } from '@/db/client.ts';
+import type { EventInput, EventPatch, EventSeriesInput, EventSeriesPatch } from '@/db/repositories/events.ts';
 import type { ConfigKey } from '@/db/repositories/guild-config.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
+import { getEventRanking } from '@/services/event-ranking.ts';
+import { prepareEventAwards } from '@/services/event-rewards.ts';
+import type { EventSeriesRow } from '@/types/db.ts';
 import { toCsv } from '@/utils/csv.ts';
+import { nextMonthlyStartUtc } from '@/utils/time.ts';
 
 interface AdminEnv {
     DISCORD_TOKEN?: string;
@@ -79,6 +84,27 @@ function rateLimited(message = 'too many attempts, try again later'): Response {
 function payloadTooLarge(req: Request): boolean {
     const contentLength = Number(req.headers.get('content-length') ?? 0);
     return Number.isFinite(contentLength) && contentLength > 1_000_000;
+}
+
+async function parseJsonBody(req: Request): Promise<unknown | Response> {
+    if (payloadTooLarge(req)) return json({ error: 'payload too large' }, 413);
+    try {
+        return await req.json();
+    } catch {
+        return json({ error: 'invalid json' }, 400);
+    }
+}
+
+function decodePathId(value: string): string | null {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return null;
+    }
+}
+
+function isUuid(value: string): boolean {
+    return z.uuid().safeParse(value).success;
 }
 
 function unauthorized(): Response {
@@ -343,6 +369,100 @@ function roleRewards(db: Database, guildId: string) {
         .all(guildId);
 }
 
+const SnowflakeSchema = z.string().regex(/^\d{17,20}$/);
+const EventTypeSchema = z.enum(['contest', 'milestone', 'custom']);
+const EventCadenceSchema = z.enum(['monthly', 'none']);
+const EventStatusSchema = z.enum(['scheduled', 'active', 'ended', 'cancelled']);
+const AwardStatusSchema = z.enum(['pending', 'granted', 'failed', 'revoked']);
+const IsoUtcSchema = z.iso.datetime({ offset: true }).transform((v) => new Date(v).toISOString());
+
+const EventFields = {
+    name: z.string().trim().min(1).max(100),
+    type: EventTypeSchema,
+    startsAt: IsoUtcSchema,
+    endsAt: IsoUtcSchema,
+    threshold: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    topN: z.number().int().min(1).max(100).nullable().optional(),
+    rewardRoleId: SnowflakeSchema.nullable().optional(),
+    rewardBonusInvites: z.number().int().min(0).max(10_000).optional(),
+    announceChannelId: SnowflakeSchema.nullable().optional(),
+};
+const EventCreateSchema = z
+    .object(EventFields)
+    .strict()
+    .superRefine((value, ctx) => {
+        if (Date.parse(value.startsAt) >= Date.parse(value.endsAt)) {
+            ctx.addIssue({ code: 'custom', path: ['endsAt'], message: 'endsAt must be after startsAt' });
+        }
+        const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
+        const hasCriteria = value.threshold != null || value.topN != null;
+        if (hasReward && !hasCriteria) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['threshold'],
+                message: 'threshold or topN is required when rewards are configured',
+            });
+        }
+    });
+const EventPatchSchema = z
+    .object(EventFields)
+    .omit({ type: true })
+    .partial()
+    .strict()
+    .refine((value) => Object.keys(value).length > 0, 'empty patch');
+const EventEntrySchema = z
+    .object({
+        score: z.number().int().min(-1_000_000).max(1_000_000),
+        note: z.string().max(500).nullable().optional(),
+    })
+    .strict();
+const SeriesFields = {
+    name: z.string().trim().min(1).max(100),
+    type: EventTypeSchema,
+    cadence: EventCadenceSchema,
+    dayOfMonth: z.number().int().min(1).max(28).nullable().optional(),
+    durationDays: z.number().int().min(1).max(365),
+    threshold: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    topN: z.number().int().min(1).max(100).nullable().optional(),
+    rewardRoleId: SnowflakeSchema.nullable().optional(),
+    rewardBonusInvites: z.number().int().min(0).max(10_000).optional(),
+    announceChannelId: SnowflakeSchema.nullable().optional(),
+    active: z.boolean().optional(),
+};
+const SeriesCreateSchema = z
+    .object(SeriesFields)
+    .strict()
+    .superRefine((value, ctx) => {
+        if (value.cadence === 'monthly' && value.dayOfMonth == null) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['dayOfMonth'],
+                message: 'dayOfMonth is required for monthly cadence',
+            });
+        }
+        if (value.cadence === 'none' && value.dayOfMonth != null) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['dayOfMonth'],
+                message: 'dayOfMonth must be null when cadence is none',
+            });
+        }
+        const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
+        const hasCriteria = value.threshold != null || value.topN != null;
+        if (hasReward && !hasCriteria) {
+            ctx.addIssue({
+                code: 'custom',
+                path: ['threshold'],
+                message: 'threshold or topN is required when rewards are configured',
+            });
+        }
+    });
+const SeriesPatchSchema = z
+    .object(SeriesFields)
+    .partial()
+    .strict()
+    .refine((value) => Object.keys(value).length > 0, 'empty patch');
+
 export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const repos = createRepositories(db);
     const loginAttempts = new Map<string, number[]>();
@@ -390,7 +510,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     }
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
-        if (['POST', 'PUT', 'DELETE'].includes(req.method)) {
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
             if (!sameOrigin(req, url)) {
                 return json({ error: 'invalid origin' }, 403);
             }
@@ -527,6 +647,270 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
         if (url.pathname === '/api/guilds' && req.method === 'GET') {
             return json({ guilds: listGuildIds(db) });
+        }
+
+        // ------------------------------------------------------------- events
+
+        const seriesBaseMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/event-series\/?$/);
+        if (seriesBaseMatch?.[1] && (req.method === 'GET' || req.method === 'POST')) {
+            const guildId = decodePathId(seriesBaseMatch[1]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (req.method === 'GET') {
+                return json({ guildId, series: repos.events.listSeries(guildId) });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = SeriesCreateSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            let series: EventSeriesRow;
+            try {
+                series = repos.events.createSeries(guildId, parsed.data as EventSeriesInput);
+            } catch (err) {
+                return json(
+                    { error: 'series create failed', message: err instanceof Error ? err.message : String(err) },
+                    409,
+                );
+            }
+            const now = new Date();
+            const startsAt =
+                series.cadence === 'monthly'
+                    ? nextMonthlyStartUtc(series.dayOfMonth ?? 1, series.durationDays, now)
+                    : now.toISOString();
+            const endsAt = new Date(Date.parse(startsAt) + series.durationDays * 86_400_000).toISOString();
+            try {
+                const event = repos.events.createEvent(guildId, {
+                    seriesId: series.id,
+                    name: series.name,
+                    type: series.type,
+                    startsAt,
+                    endsAt,
+                    threshold: series.threshold,
+                    topN: series.topN,
+                    rewardRoleId: series.rewardRoleId,
+                    rewardBonusInvites: series.rewardBonusInvites,
+                    announceChannelId: series.announceChannelId,
+                });
+                return json({ guildId, series, event }, 201);
+            } catch (err) {
+                repos.events.deleteSeries(guildId, series.id);
+                return json(
+                    { error: 'series event create failed', message: err instanceof Error ? err.message : String(err) },
+                    500,
+                );
+            }
+        }
+
+        const seriesOneMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/event-series\/([^/]+)\/?$/);
+        if (seriesOneMatch?.[1] && seriesOneMatch[2] && (req.method === 'PATCH' || req.method === 'DELETE')) {
+            const guildId = decodePathId(seriesOneMatch[1]);
+            const seriesId = decodePathId(seriesOneMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !seriesId || !isUuid(seriesId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            if (req.method === 'DELETE') {
+                const changes = repos.events.deleteSeries(guildId, seriesId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, seriesId });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = SeriesPatchSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const series = repos.events.updateSeries(guildId, seriesId, parsed.data as EventSeriesPatch);
+            if (!series) return json({ error: 'not found' }, 404);
+            return json({ guildId, series });
+        }
+
+        const eventsBaseMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/?$/);
+        if (eventsBaseMatch?.[1] && (req.method === 'GET' || req.method === 'POST')) {
+            const guildId = decodePathId(eventsBaseMatch[1]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId)) return json({ error: 'invalid guild id' }, 400);
+            if (req.method === 'GET') {
+                const statusRaw = url.searchParams.get('status');
+                const typeRaw = url.searchParams.get('type');
+                if (statusRaw && !EventStatusSchema.safeParse(statusRaw).success) {
+                    return json({ error: 'invalid status' }, 400);
+                }
+                if (typeRaw && !EventTypeSchema.safeParse(typeRaw).success) {
+                    return json({ error: 'invalid type' }, 400);
+                }
+                return json({
+                    guildId,
+                    events: repos.events.listEvents(guildId, {
+                        status: (statusRaw as never) ?? undefined,
+                        type: (typeRaw as never) ?? undefined,
+                    }),
+                });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = EventCreateSchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const event = repos.events.createEvent(guildId, parsed.data as EventInput);
+            return json({ guildId, event }, 201);
+        }
+
+        const eventActionMatch = url.pathname.match(
+            /^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/(start|end|cancel|apply-rewards|leaderboard|awards)\/?$/,
+        );
+        if (eventActionMatch?.[1] && eventActionMatch[2] && eventActionMatch[3]) {
+            const guildId = decodePathId(eventActionMatch[1]);
+            const eventId = decodePathId(eventActionMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !eventId || !isUuid(eventId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const action = eventActionMatch[3];
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+
+            if (action === 'leaderboard' && req.method === 'GET') {
+                const ranking = getEventRanking(repos.events, guildId, eventId);
+                if (!ranking) return json({ error: 'not found' }, 404);
+                return json({
+                    eventId,
+                    type: event.type,
+                    generatedAt: new Date().toISOString(),
+                    entries: ranking.entries,
+                    qualifiers: ranking.qualifiers,
+                });
+            }
+
+            if (action === 'awards' && req.method === 'GET') {
+                const statusRaw = url.searchParams.get('status');
+                if (statusRaw && !AwardStatusSchema.safeParse(statusRaw).success) {
+                    return json({ error: 'invalid award status' }, 400);
+                }
+                const awards = repos.events.listAwards(guildId, eventId, statusRaw ? (statusRaw as never) : undefined);
+                return json({
+                    eventId,
+                    counts: repos.events.countAwardsByStatus(guildId, eventId),
+                    awards,
+                });
+            }
+
+            if (req.method !== 'POST') return json({ error: 'invalid method' }, 405);
+            const now = new Date().toISOString();
+            if (action === 'start') {
+                if (event.status !== 'scheduled') return json({ error: 'event not scheduled' }, 409);
+                if (Date.parse(event.startsAt) > Date.now()) return json({ error: 'event not due' }, 409);
+                if (Date.parse(event.endsAt) <= Date.now()) return json({ error: 'event expired' }, 409);
+                const started = repos.events.startEvent(guildId, eventId, now);
+                if (!started) return json({ error: 'event state changed' }, 409);
+                return json({ guildId, event: started });
+            }
+            if (action === 'end') {
+                if (event.status !== 'active') return json({ error: 'event not active' }, 409);
+                const ended = repos.events.endEvent(guildId, eventId, now);
+                if (!ended) return json({ error: 'event state changed' }, 409);
+                const prepared = prepareEventAwards(repos.events, guildId, eventId);
+                return json({ guildId, event: ended, prepared });
+            }
+            if (action === 'cancel') {
+                if (event.status !== 'scheduled' && event.status !== 'active') {
+                    return json({ error: 'event already closed' }, 409);
+                }
+                const cancelled = repos.events.cancelEvent(guildId, eventId, now);
+                if (!cancelled) return json({ error: 'event state changed' }, 409);
+                return json({ guildId, event: cancelled });
+            }
+            if (action === 'apply-rewards') {
+                if (event.status !== 'ended') return json({ error: 'event not ended' }, 409);
+                const prepared = prepareEventAwards(repos.events, guildId, eventId);
+                return json({
+                    eventId,
+                    prepared,
+                    awards: repos.events.listAwards(guildId, eventId),
+                    counts: repos.events.countAwardsByStatus(guildId, eventId),
+                });
+            }
+        }
+
+        const eventEntryMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/entries\/([^/]+)\/?$/);
+        if (
+            eventEntryMatch?.[1] &&
+            eventEntryMatch[2] &&
+            eventEntryMatch[3] &&
+            (req.method === 'PUT' || req.method === 'DELETE')
+        ) {
+            const guildId = decodePathId(eventEntryMatch[1]);
+            const eventId = decodePathId(eventEntryMatch[2]);
+            const userId = decodePathId(eventEntryMatch[3]);
+            if (
+                !guildId ||
+                !/^\d{17,20}$/.test(guildId) ||
+                !eventId ||
+                !isUuid(eventId) ||
+                !userId ||
+                !/^\d{17,20}$/.test(userId)
+            ) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+            if (event.type !== 'custom') return json({ error: 'not a custom event' }, 409);
+            if (event.status === 'ended' || event.status === 'cancelled') {
+                return json({ error: 'event closed' }, 409);
+            }
+            if (req.method === 'DELETE') {
+                const changes = repos.events.removeEntry(eventId, userId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, eventId, userId });
+            }
+            const body = await parseJsonBody(req);
+            if (body instanceof Response) return body;
+            const parsed = EventEntrySchema.safeParse(body);
+            if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+            const entry = repos.events.upsertEntry(eventId, userId, parsed.data.score, parsed.data.note ?? null);
+            return json({ guildId, eventId, entry });
+        }
+
+        const eventOneMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/events\/([^/]+)\/?$/);
+        if (eventOneMatch?.[1] && eventOneMatch[2]) {
+            const guildId = decodePathId(eventOneMatch[1]);
+            const eventId = decodePathId(eventOneMatch[2]);
+            if (!guildId || !/^\d{17,20}$/.test(guildId) || !eventId || !isUuid(eventId)) {
+                return json({ error: 'invalid id' }, 400);
+            }
+            const event = repos.events.getEvent(guildId, eventId);
+            if (!event) return json({ error: 'not found' }, 404);
+            if (req.method === 'GET') return json({ guildId, event });
+            if (req.method === 'DELETE') {
+                if (event.status !== 'scheduled') return json({ error: 'only scheduled events can be deleted' }, 409);
+                if (Date.parse(event.startsAt) <= Date.now()) return json({ error: 'event already due' }, 409);
+                if (
+                    repos.events.listEntries(eventId).length > 0 ||
+                    repos.events.listAwards(guildId, eventId).length > 0
+                ) {
+                    return json({ error: 'event has data' }, 409);
+                }
+                const changes = repos.events.deleteEvent(guildId, eventId);
+                if (changes === 0) return json({ error: 'not found' }, 404);
+                return json({ deleted: true, eventId });
+            }
+            if (req.method === 'PATCH') {
+                if (event.status !== 'scheduled') return json({ error: 'event locked' }, 409);
+                const body = await parseJsonBody(req);
+                if (body instanceof Response) return body;
+                const parsed = EventPatchSchema.safeParse(body);
+                if (!parsed.success) return json({ error: 'validation', issues: parsed.error.issues }, 400);
+                const merged = { ...event, ...parsed.data };
+                const mergedStartsAt = merged.startsAt ?? event.startsAt;
+                const mergedEndsAt = merged.endsAt ?? event.endsAt;
+                if (Date.parse(mergedStartsAt) >= Date.parse(mergedEndsAt)) {
+                    return json({ error: 'validation', message: 'endsAt must be after startsAt' }, 400);
+                }
+                const hasReward = merged.rewardRoleId != null || (merged.rewardBonusInvites ?? 0) > 0;
+                const hasCriteria = merged.threshold != null || merged.topN != null;
+                if (hasReward && !hasCriteria) {
+                    return json(
+                        { error: 'validation', message: 'threshold or topN is required when rewards are configured' },
+                        400,
+                    );
+                }
+                const updated = repos.events.updateEvent(guildId, eventId, parsed.data as EventPatch);
+                if (!updated) return json({ error: 'event locked' }, 409);
+                return json({ guildId, event: updated });
+            }
         }
 
         const labelMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/labels\/?$/);
@@ -863,6 +1247,8 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
 .guild-item { cursor: pointer; }
 #guildList { max-height: 16rem; overflow: auto; }
 #settingsList table { min-width: 28rem; }
+dialog { width: min(760px, 95vw); border: 0; border-radius: .75rem; }
+dialog::backdrop { background: rgba(0, 0, 0, .65); }
 [data-section] { scroll-margin-top: 1rem; }
 </style>
 </head>
@@ -880,6 +1266,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
     <a class="nav-link" href="#config">Konfiguracja</a>
     <a class="nav-link" href="#guild-data">Dane serwera</a>
     <a class="nav-link" href="#manage">Zarządzanie</a>
+    <a class="nav-link" href="#events">Eventy</a>
     <a class="nav-link" href="#settings">Ustawienia</a>
   </nav>
 
@@ -1075,6 +1462,62 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
       <p class="form-text mt-3 mb-0">Eksport domyślnie 200 wierszy (max 1000 leaderboard / 5000 joins). Limit zmienisz w API.</p>
     </div>
   </section>
+  <section id="events" data-section class="card mt-4">
+    <div class="card-body">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+          <h2 class="h5 card-title mb-0">Eventy</h2>
+          <div id="eventsGuild" class="small text-body-secondary">Wybierz serwer.</div>
+        </div>
+        <div class="d-flex gap-2">
+          <button id="eventsRefresh" class="btn btn-sm btn-outline-secondary" type="button" disabled>Odśwież</button>
+          <button id="eventNew" class="btn btn-sm btn-primary" type="button" disabled>Nowy event</button>
+        </div>
+      </div>
+      <div id="eventsStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
+      <div class="row g-2 mb-3">
+        <div class="col-12 col-md-4">
+          <input id="eventSearch" class="form-control form-control-sm" type="search" placeholder="Szukaj eventu" aria-label="Szukaj eventu" />
+        </div>
+        <div class="col-6 col-md-2">
+          <select id="eventStatusFilter" class="form-select form-select-sm" aria-label="Filtr statusu">
+            <option value="">Wszystkie statusy</option>
+            <option value="scheduled">Zaplanowane</option>
+            <option value="active">Aktywne</option>
+            <option value="ended">Zakończone</option>
+            <option value="cancelled">Anulowane</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <select id="eventTypeFilter" class="form-select form-select-sm" aria-label="Filtr typu">
+            <option value="">Wszystkie typy</option>
+            <option value="contest">Konkurs</option>
+            <option value="milestone">Kamień milowy</option>
+            <option value="custom">Własny</option>
+          </select>
+        </div>
+      </div>
+      <div id="eventsList" aria-live="polite"></div>
+      <div id="eventDetail" class="mt-4" hidden></div>
+    </div>
+  </section>
+
+  <dialog id="eventDialog" aria-labelledby="eventDialogTitle">
+    <form id="eventForm" novalidate>
+      <div class="modal-header">
+        <h2 id="eventDialogTitle" class="h5 mb-0">Nowy event</h2>
+        <button id="eventDialogClose" class="btn-close" type="button" aria-label="Zamknij"></button>
+      </div>
+      <div class="modal-body">
+        <div id="eventFormStatus" class="form-text mb-2" role="status" aria-live="polite"></div>
+        <div id="eventFields"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="eventCancel" class="btn btn-outline-secondary" type="button">Anuluj</button>
+        <button id="eventSave" class="btn btn-primary" type="submit">Utwórz event</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 <script>
 function el(tag, className, text) {
@@ -1214,6 +1657,7 @@ async function loadConfig(guildId) {
     renderGuildList();
     setStatus('configStatus', 'Wczytano ' + guildId);
     loadGuildData(guildId, seq);
+    loadEvents(guildId);
   } catch (err) {
     if (seq !== selectionSeq) return;
     if (selectedGuild) document.getElementById('configFields').disabled = false;
@@ -1477,6 +1921,293 @@ document.getElementById('bonusUser').onchange = async () => {
     document.getElementById('bonusPreview').textContent = 'Obecnie: bonus ' + data.bonus + ', zatwierdzone ' + data.validated + ', suma ' + data.total;
   } catch { document.getElementById('bonusPreview').textContent = 'No record yet.'; }
 };
+const EVENT_TYPES = { contest: 'Konkurs', milestone: 'Kamień milowy', custom: 'Własny' };
+const EVENT_STATUS = {
+  scheduled: ['Zaplanowany', 'text-bg-secondary'],
+  active: ['Aktywny', 'text-bg-success'],
+  ended: ['Zakończony', 'text-bg-dark'],
+  cancelled: ['Anulowany', 'text-bg-warning'],
+};
+const AWARD_STATUS = {
+  pending: ['Oczekuje', 'text-bg-secondary'],
+  granted: ['Przyznano', 'text-bg-success'],
+  failed: ['Błąd', 'text-bg-danger'],
+  revoked: ['Cofnięto', 'text-bg-warning'],
+};
+const SNOWFLAKE = /^\d{17,20}$/;
+let eventsCache = new Map();
+let eventsSeq = 0;
+let selectedEventId = null;
+let editingEventId = null;
+
+function eventBadge(map, value) {
+  const pair = map[value] || [value || '—', 'text-bg-light'];
+  return el('span', 'badge ' + pair[1], pair[0]);
+}
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16);
+}
+function fromLocalInput(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+function eventRule(ev) {
+  if (ev.type === 'contest') return 'Top ' + (ev.topN == null ? '—' : ev.topN);
+  if (ev.type === 'milestone') return '≥ ' + (ev.threshold == null ? '—' : ev.threshold);
+  return 'Ręcznie';
+}
+function eventReward(ev) {
+  const parts = [];
+  if (ev.rewardRoleId) parts.push('rola ' + ev.rewardRoleId);
+  if (ev.rewardBonusInvites) parts.push('+' + ev.rewardBonusInvites + ' bonus');
+  return parts.join(' + ') || '—';
+}
+function eventTable(headers, rows) {
+  const wrap = el('div', 'table-responsive');
+  const table = el('table', 'table table-sm table-hover align-middle mb-0');
+  const thead = el('thead'); const tr = el('tr');
+  headers.forEach((h) => { const th = el('th', '', h); th.scope = 'col'; tr.appendChild(th); });
+  thead.appendChild(tr); table.appendChild(thead);
+  const tbody = el('tbody');
+  rows.forEach((cells) => {
+    const row = el('tr');
+    cells.forEach((cell) => {
+      const td = el('td');
+      if (cell instanceof Node) td.appendChild(cell); else td.textContent = cell == null ? '—' : String(cell);
+      row.appendChild(td);
+    });
+    tbody.appendChild(row);
+  });
+  table.appendChild(tbody); wrap.appendChild(table); return wrap;
+}
+function eventButton(ev, action, label, style) {
+  const button = el('button', 'btn btn-sm ' + style, label);
+  button.type = 'button';
+  button.onclick = () => runEventAction(ev.id, action, button);
+  return button;
+}
+function renderEvents() {
+  const root = document.getElementById('eventsList');
+  clear(root);
+  if (!selectedGuild) { root.appendChild(el('p', 'text-body-secondary mb-0', 'Najpierw wybierz serwer.')); return; }
+  const query = document.getElementById('eventSearch').value.trim().toLowerCase();
+  const status = document.getElementById('eventStatusFilter').value;
+  const type = document.getElementById('eventTypeFilter').value;
+  const events = Array.from(eventsCache.values()).filter((ev) => {
+    if (status && ev.status !== status) return false;
+    if (type && ev.type !== type) return false;
+    return !query || (ev.name + ' ' + ev.id).toLowerCase().includes(query);
+  });
+  if (!events.length) { root.appendChild(el('p', 'text-body-secondary mb-0', 'Brak eventów. Kliknij „Nowy event”.')); return; }
+  const rows = events.map((ev) => {
+    const name = el('div');
+    name.appendChild(el('div', 'fw-semibold', ev.name));
+    name.appendChild(el('div', 'small text-body-secondary font-monospace', ev.id));
+    const actions = el('div', 'd-flex flex-wrap gap-1');
+    actions.appendChild(eventButton(ev, 'details', 'Szczegóły', 'btn-outline-secondary'));
+    if (ev.status === 'scheduled') {
+      actions.appendChild(eventButton(ev, 'edit', 'Edytuj', 'btn-outline-primary'));
+      actions.appendChild(eventButton(ev, 'start', 'Start', 'btn-outline-success'));
+      actions.appendChild(eventButton(ev, 'delete', 'Usuń', 'btn-outline-danger'));
+    }
+    if (ev.status === 'active') actions.appendChild(eventButton(ev, 'end', 'Zakończ', 'btn-outline-success'));
+    if (ev.status === 'scheduled' || ev.status === 'active') actions.appendChild(eventButton(ev, 'cancel', 'Anuluj', 'btn-outline-danger'));
+    if (ev.status === 'ended') actions.appendChild(eventButton(ev, 'apply', 'Przyznaj', 'btn-outline-success'));
+    if (ev.status !== 'active') actions.appendChild(eventButton(ev, 'duplicate', 'Duplikuj', 'btn-outline-secondary'));
+    return [name, EVENT_TYPES[ev.type] || ev.type, eventBadge(EVENT_STATUS, ev.status), formatTime(ev.startsAt), formatTime(ev.endsAt), eventRule(ev), eventReward(ev), actions];
+  });
+  root.appendChild(eventTable(['Nazwa', 'Typ', 'Status', 'Start', 'Koniec', 'Zasada', 'Nagroda', 'Akcje'], rows));
+}
+async function loadEvents(guildId) {
+  const guild = guildId || selectedGuild;
+  const seq = ++eventsSeq;
+  if (!guild) { eventsCache.clear(); selectedEventId = null; renderEvents(); return; }
+  document.getElementById('eventsRefresh').disabled = true;
+  document.getElementById('eventNew').disabled = true;
+  setStatus('eventsStatus', 'Wczytywanie eventów…');
+  try {
+    const data = await api('/api/guilds/' + encodeURIComponent(guild) + '/events');
+    if (seq !== eventsSeq || guild !== selectedGuild) return;
+    eventsCache = new Map((data.events || []).map((ev) => [ev.id, ev]));
+    document.getElementById('eventsGuild').textContent = 'Serwer: ' + guild;
+    renderEvents();
+    setStatus('eventsStatus', '');
+  } catch (err) {
+    if (seq !== eventsSeq || guild !== selectedGuild) return;
+    setStatus('eventsStatus', issuesText(err.data) || err.message, true);
+  } finally {
+    if (seq === eventsSeq) {
+      document.getElementById('eventsRefresh').disabled = false;
+      document.getElementById('eventNew').disabled = false;
+    }
+  }
+}
+function eventField(labelText, input, hint) {
+  const col = el('div', 'col-md-6');
+  const label = el('label', 'form-label', labelText);
+  label.htmlFor = input.id;
+  input.classList.add(input.tagName === 'SELECT' ? 'form-select' : 'form-control');
+  col.appendChild(label); col.appendChild(input);
+  if (hint) col.appendChild(el('div', 'form-text', hint));
+  return col;
+}
+function eventInput(type, value, min, max) {
+  const input = el('input'); input.type = type;
+  if (value !== undefined && value !== null) input.value = String(value);
+  if (min !== undefined) input.min = String(min);
+  if (max !== undefined) input.max = String(max);
+  return input;
+}
+function buildEventFields(ev) {
+  const wrap = el('div', 'row g-3');
+  const name = eventInput('text', ev ? ev.name : ''); name.id = 'eventName'; name.required = true; name.maxLength = 100;
+  wrap.appendChild(eventField('Nazwa', name, 'Nazwa widoczna w panelu i ogłoszeniu.'));
+  const type = el('select'); type.id = 'eventType';
+  Object.keys(EVENT_TYPES).forEach((key) => { const opt = el('option', '', EVENT_TYPES[key]); opt.value = key; type.appendChild(opt); });
+  type.value = ev ? ev.type : 'contest';
+  wrap.appendChild(eventField('Typ', type, 'Konkurs = top N, kamień milowy = próg, własny = ręczne punkty.'));
+  const starts = eventInput('datetime-local', toLocalInput(ev ? ev.startsAt : null) || toLocalInput(new Date().toISOString())); starts.id = 'eventStarts'; starts.required = true;
+  wrap.appendChild(eventField('Start', starts));
+  const ends = eventInput('datetime-local', toLocalInput(ev ? ev.endsAt : null) || toLocalInput(new Date(Date.now() + 7 * 86400000).toISOString())); ends.id = 'eventEnds'; ends.required = true;
+  wrap.appendChild(eventField('Koniec', ends));
+  const topN = eventInput('number', ev && ev.topN != null ? ev.topN : 1, 1, 100); topN.id = 'eventTopN';
+  wrap.appendChild(eventField('Top N (konkurs)', topN, 'Ile miejsc dostaje nagrodę.'));
+  const threshold = eventInput('number', ev && ev.threshold != null ? ev.threshold : 1, 1, 1000000); threshold.id = 'eventThreshold';
+  wrap.appendChild(eventField('Próg (kamień milowy)', threshold, 'Minimalna liczba zatwierdzonych zaproszeń.'));
+  const role = eventInput('text', ev ? ev.rewardRoleId : ''); role.id = 'eventRole'; role.pattern = '\\d{17,20}';
+  wrap.appendChild(eventField('ID roli nagrody', role, 'Opcjonalnie. 17–20 cyfr.'));
+  const bonus = eventInput('number', ev ? ev.rewardBonusInvites : 0, 0, 10000); bonus.id = 'eventBonus';
+  wrap.appendChild(eventField('Bonusowe zaproszenia', bonus, '0 = brak bonusu.'));
+  const channel = eventInput('text', ev ? ev.announceChannelId : ''); channel.id = 'eventChannel'; channel.pattern = '\\d{17,20}';
+  wrap.appendChild(eventField('ID kanału ogłoszeń', channel, 'Opcjonalnie. 17–20 cyfr.'));
+  return wrap;
+}
+function syncEventFields() {
+  const type = document.getElementById('eventType').value;
+  document.getElementById('eventTopN').parentElement.hidden = type !== 'contest';
+  document.getElementById('eventThreshold').parentElement.hidden = type !== 'milestone';
+}
+function openEventDialog(ev, mode) {
+  const dialog = document.getElementById('eventDialog');
+  const form = document.getElementById('eventForm');
+  const editing = mode === 'edit' && ev;
+  const source = mode === 'duplicate' && ev ? Object.assign({}, ev, { name: ev.name + ' — kopia', startsAt: null, endsAt: null }) : ev;
+  form.dataset.eventId = editing ? ev.id : '';
+  document.getElementById('eventDialogTitle').textContent = editing ? 'Edytuj event' : 'Nowy event';
+  document.getElementById('eventSave').textContent = editing ? 'Zapisz event' : 'Utwórz event';
+  clear(document.getElementById('eventFields'));
+  document.getElementById('eventFields').appendChild(buildEventFields(source));
+  document.getElementById('eventType').onchange = syncEventFields;
+  syncEventFields();
+  setStatus('eventFormStatus', '');
+  if (!dialog.open) dialog.showModal();
+  document.getElementById('eventName').focus();
+}
+function closeEventDialog() {
+  const dialog = document.getElementById('eventDialog');
+  if (dialog.open) dialog.close();
+}
+function validateEventForm() {
+  const name = document.getElementById('eventName').value.trim();
+  const startsAt = fromLocalInput(document.getElementById('eventStarts').value);
+  const endsAt = fromLocalInput(document.getElementById('eventEnds').value);
+  const type = document.getElementById('eventType').value;
+  const topN = Number(document.getElementById('eventTopN').value);
+  const threshold = Number(document.getElementById('eventThreshold').value);
+  const role = document.getElementById('eventRole').value.trim();
+  const bonus = Number(document.getElementById('eventBonus').value);
+  const channel = document.getElementById('eventChannel').value.trim();
+  const errors = [];
+  if (!name) errors.push('Nazwa jest wymagana.');
+  if (!startsAt || !endsAt || Date.parse(endsAt) <= Date.parse(startsAt)) errors.push('Koniec musi być po starcie.');
+  if (role && !SNOWFLAKE.test(role)) errors.push('ID roli musi mieć 17–20 cyfr.');
+  if (channel && !SNOWFLAKE.test(channel)) errors.push('ID kanału musi mieć 17–20 cyfr.');
+  if (!Number.isInteger(bonus) || bonus < 0 || bonus > 10000) errors.push('Bonus: 0–10000.');
+  if (type === 'contest' && (!Number.isInteger(topN) || topN < 1 || topN > 100)) errors.push('Top N: 1–100.');
+  if (type === 'milestone' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 1000000)) errors.push('Próg: 1–1000000.');
+  if (errors.length) { setStatus('eventFormStatus', errors.join(' '), true); return null; }
+  return { name, type, startsAt, endsAt, topN: type === 'contest' ? topN : null, threshold: type === 'milestone' ? threshold : null, rewardRoleId: role || null, rewardBonusInvites: bonus, announceChannelId: channel || null };
+}
+async function saveEvent(e) {
+  e.preventDefault();
+  if (!selectedGuild) { setStatus('eventFormStatus', 'Najpierw wybierz serwer.', true); return; }
+  const payload = validateEventForm();
+  if (!payload) return;
+  const form = document.getElementById('eventForm');
+  const eventId = form.dataset.eventId;
+  const save = document.getElementById('eventSave');
+  save.disabled = true;
+  setStatus('eventFormStatus', 'Zapisywanie…');
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events';
+    const data = await api(eventId ? base + '/' + encodeURIComponent(eventId) : base, { method: eventId ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+    const saved = data.event || data;
+    closeEventDialog();
+    await loadEvents(selectedGuild);
+    if (!eventId && saved.id) openEventDetail(saved.id);
+    setStatus('eventsStatus', eventId ? 'Zapisano event.' : 'Utworzono event.');
+  } catch (err) {
+    setStatus('eventFormStatus', issuesText(err.data) || err.message, true);
+  } finally { save.disabled = false; }
+}
+async function runEventAction(id, action, button) {
+  if (!selectedGuild) return;
+  const confirmations = { start: 'Uruchomić event?', end: 'Zakończyć event? Ranking zostanie zamknięty.', cancel: 'Anulować event?', apply: 'Przyznać nagrody? Operacja jest idempotentna.', delete: 'Usunąć event? Tej operacji nie można cofnąć.' };
+  if (confirmations[action] && !confirm(confirmations[action])) return;
+  if (button) button.disabled = true;
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
+    if (action === 'delete') { await api(base, { method: 'DELETE' }); if (selectedEventId === id) closeEventDetail(); }
+    else await api(base + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    await loadEvents(selectedGuild);
+    if (selectedEventId) await loadEventDetail(selectedEventId);
+    setStatus('eventsStatus', 'Wykonano akcję.');
+  } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
+  finally { if (button) button.disabled = false; }
+}
+function closeEventDetail() { selectedEventId = null; const detail = document.getElementById('eventDetail'); detail.hidden = true; clear(detail); }
+async function loadEventDetail(id) {
+  if (!selectedGuild) return;
+  const ev = eventsCache.get(id);
+  if (!ev) return;
+  selectedEventId = id;
+  const detail = document.getElementById('eventDetail'); detail.hidden = false; clear(detail);
+  const card = el('div', 'card'); const body = el('div', 'card-body');
+  const header = el('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-3');
+  const title = el('div'); title.appendChild(el('h3', 'h5 mb-0', ev.name)); title.appendChild(el('div', 'small text-body-secondary', ev.id)); header.appendChild(title);
+  const actions = el('div', 'd-flex gap-2');
+  const close = el('button', 'btn btn-sm btn-outline-secondary', 'Zamknij'); close.type = 'button'; close.onclick = closeEventDetail; actions.appendChild(close);
+  if (ev.status === 'ended') { const apply = el('button', 'btn btn-sm btn-outline-success', 'Przyznaj nagrody'); apply.type = 'button'; apply.onclick = () => runEventAction(ev.id, 'apply', apply); actions.appendChild(apply); }
+  header.appendChild(actions); body.appendChild(header);
+  body.appendChild(el('div', 'mb-3', 'Typ: ' + (EVENT_TYPES[ev.type] || ev.type) + ' · Status: ' + (EVENT_STATUS[ev.status] ? EVENT_STATUS[ev.status][0] : ev.status) + ' · Zasada: ' + eventRule(ev) + ' · Nagroda: ' + eventReward(ev)));
+  body.appendChild(el('div', 'small text-body-secondary mb-3', 'Start: ' + formatTime(ev.startsAt) + ' · Koniec: ' + formatTime(ev.endsAt)));
+  const rankingBox = el('div', 'mb-4'); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
+  const awardsBox = el('div'); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
+  body.appendChild(rankingBox); body.appendChild(awardsBox); card.appendChild(body); detail.appendChild(card);
+  try {
+    const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
+    const [board, awards] = await Promise.all([api(base + '/leaderboard'), api(base + '/awards')]);
+    clear(rankingBox); rankingBox.appendChild(el('h4', 'h6', 'Ranking'));
+    if (!board.entries.length) rankingBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak wpisów.'));
+    else rankingBox.appendChild(eventTable(['#', 'Użytkownik', 'Wynik', 'Kwalifikacja'], board.entries.map((entry) => [entry.rank, entry.userId, entry.score, board.qualifiers.some((q) => q.userId === entry.userId) ? 'kwalifikuje się' : '—'])));
+    clear(awardsBox); awardsBox.appendChild(el('h4', 'h6', 'Historia nagród'));
+    const counts = awards.counts || {};
+    awardsBox.appendChild(el('div', 'small text-body-secondary mb-2', 'Oczekuje: ' + (counts.pending || 0) + ' · Przyznano: ' + (counts.granted || 0) + ' · Błędy: ' + (counts.failed || 0) + ' · Cofnięto: ' + (counts.revoked || 0)));
+    if (!awards.awards.length) awardsBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nagród.'));
+    else awardsBox.appendChild(eventTable(['Użytkownik', 'Typ', 'Wartość', 'Status', 'Powód'], awards.awards.map((award) => [award.userId, award.awardType === 'role' ? 'Rola' : 'Bonus', award.roleId || award.amount || '—', AWARD_STATUS[award.status] ? AWARD_STATUS[award.status][0] : award.status, award.reason || '—'])));
+  } catch (err) { rankingBox.appendChild(el('p', 'text-danger', issuesText(err.data) || err.message)); }
+}
+document.getElementById('eventNew').onclick = () => openEventDialog(null, 'create');
+document.getElementById('eventsRefresh').onclick = () => { if (selectedGuild) loadEvents(selectedGuild); };
+document.getElementById('eventDialogClose').onclick = closeEventDialog;
+document.getElementById('eventCancel').onclick = closeEventDialog;
+document.getElementById('eventForm').onsubmit = saveEvent;
+document.getElementById('eventSearch').addEventListener('input', renderEvents);
+document.getElementById('eventStatusFilter').addEventListener('change', renderEvents);
+document.getElementById('eventTypeFilter').addEventListener('change', renderEvents);
 loadOverview();
 loadGuilds();
 loadSettings();

@@ -24,6 +24,34 @@ describe('migrations', () => {
         expect(tables).toContain('JoinHistory');
         expect(tables).toContain('BonusInvites');
         expect(tables).toContain('InviteLabels');
+        expect(tables).toContain('EventSeries');
+        expect(tables).toContain('Events');
+        expect(tables).toContain('EventEntries');
+        expect(tables).toContain('EventAwards');
+    });
+
+    it('creates the event tables with the expected event constraints', () => {
+        const db = createTestDb();
+        db.run(
+            `INSERT INTO Events (id, guildId, name, type, status, startsAt, endsAt)
+             VALUES ('e1', 'g1', 'Contest', 'contest', 'scheduled', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z')`,
+        );
+        expect(() =>
+            db.run(
+                `INSERT INTO Events (id, guildId, name, type, status, startsAt, endsAt)
+                 VALUES ('e2', 'g1', 'Bad', 'contest', 'nope', '2026-12-01T00:00:00.000Z', '2026-12-31T00:00:00.000Z')`,
+            ),
+        ).toThrow();
+        db.run(
+            `INSERT INTO EventAwards (id, eventId, guildId, userId, awardType, roleId, status)
+             VALUES ('a1', 'e1', 'g1', 'u1', 'role', '123456789012345678', 'pending')`,
+        );
+        expect(() =>
+            db.run(
+                `INSERT INTO EventAwards (id, eventId, guildId, userId, awardType, roleId, status)
+                 VALUES ('a2', 'e1', 'g1', 'u1', 'role', '123456789012345679', 'pending')`,
+            ),
+        ).toThrow();
     });
 
     it('records every applied migration in _migrations', () => {
@@ -41,6 +69,7 @@ describe('migrations', () => {
             '007_invite_labels.sql',
             '008_app_settings.sql',
             '009_locale_pl.sql',
+            '010_events.sql',
         ]);
     });
 

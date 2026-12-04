@@ -28,6 +28,7 @@ export function registerGuildDelete(client: AppClient, ctx: AppContext): void {
             ctx.repos.bonusInvites.deleteAllInGuild(guildId);
             ctx.repos.inviteLabels.deleteAllInGuild(guildId);
             ctx.repos.guildConfig.deleteForGuild(guildId);
+            ctx.repos.events.deleteAllInGuild(guildId);
         } catch (err) {
             logError(`[GuildDelete][Guild:${guildId ?? 'unknown'}] cleanup failed:`, err);
         }
