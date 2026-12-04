@@ -55,13 +55,23 @@ const ConfigUpdateSchema = z
     })
     .strict();
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
     return new Response(JSON.stringify(data), {
         status,
         headers: {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
+            ...extraHeaders,
         },
+    });
+}
+
+function rateLimited(message = 'too many attempts, try again later'): Response {
+    return json({ error: message }, 429, {
+        'retry-after': '60',
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
     });
 }
 
@@ -83,7 +93,9 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 function getClientIp(req: Request): string {
-    return req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local';
+    const raw = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? '';
+    if (/^(\d{1,3}\.){3}\d{1,3}$/.test(raw) || /^[0-9a-fA-F:.]{2,45}$/.test(raw)) return raw.slice(0, 45);
+    return 'local';
 }
 
 function getCookie(req: Request, name: string): string | null {
@@ -324,33 +336,53 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const loginAttempts = new Map<string, number[]>();
     const bearerFailures = new Map<string, number[]>();
 
-    function checkBearerRateLimit(req: Request): boolean {
-        if (!options.token) return false;
-        const key = getClientIp(req);
-        const now = Date.now();
-        const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
-        if (attempts.length >= 20) return true;
-        return false;
+    function pruneMap(bucket: Map<string, number[]>, now: number): void {
+        if (bucket.size < 1000) return;
+        for (const [k, v] of bucket) {
+            const fresh = v.filter((t) => now - t < 60_000);
+            if (fresh.length === 0) bucket.delete(k);
+            else bucket.set(k, fresh);
+            if (bucket.size < 500) break;
+        }
     }
 
-    function recordBearerFailure(req: Request): void {
-        const key = getClientIp(req);
+    function checkAuthRateLimit(req: Request): boolean {
+        if (!options.token) return false;
+        const key = `${getClientIp(req)}`;
+        const now = Date.now();
+        pruneMap(bearerFailures, now);
+        const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
+        bearerFailures.set(key, attempts);
+        return attempts.length >= 20;
+    }
+
+    function recordAuthFailure(req: Request): void {
+        const key = `${getClientIp(req)}`;
         const now = Date.now();
         const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
         attempts.push(now);
         bearerFailures.set(key, attempts.slice(-20));
     }
 
+    function clearAuthFailures(req: Request): void {
+        bearerFailures.delete(`${getClientIp(req)}`);
+    }
+
     async function handleApi(req: Request, url: URL): Promise<Response> {
         if (!checkAuth(req, options.token)) {
-            if (options.token && (req.headers.get('authorization') ?? '').startsWith('Bearer ')) {
-                if (checkBearerRateLimit(req)) {
-                    return json({ error: 'too many attempts, try again later' }, 429);
+            if (options.token) {
+                const authHeader = req.headers.get('authorization') ?? '';
+                const cookie = getCookie(req, 'admin_session');
+                if (authHeader.startsWith('Bearer ') || cookie !== null) {
+                    if (checkAuthRateLimit(req)) {
+                        return rateLimited();
+                    }
+                    recordAuthFailure(req);
                 }
-                recordBearerFailure(req);
             }
             return unauthorized();
         }
+        clearAuthFailures(req);
 
         const guildMatch = url.pathname.match(/^\/api\/guilds\/([^/]+)\/?$/);
         if (url.pathname === '/api/health') {
@@ -886,6 +918,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
         <div class="col-md-4">
           <h3 class="h6">Invite label</h3>
           <form id="labelForm" class="d-grid gap-2">
+            <fieldset id="labelFields" class="d-grid gap-2" disabled>
             <label class="visually-hidden" for="labelCode">Invite code</label>
             <input id="labelCode" class="form-control form-control-sm" placeholder="invite code" />
             <label class="visually-hidden" for="labelText">Label</label>
@@ -893,38 +926,45 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
             <label class="visually-hidden" for="labelRole">Auto role id</label>
             <input id="labelRole" class="form-control form-control-sm" placeholder="auto role id (optional)" />
             <div class="d-flex gap-2">
-              <button class="btn btn-sm btn-primary" type="submit">Save label</button>
+              <button class="btn btn-sm btn-primary" type="submit" id="labelSave">Save label</button>
               <button id="labelDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
             </div>
+            </fieldset>
           </form>
           <div id="labelStatus" class="form-text" role="status"></div>
         </div>
         <div class="col-md-4">
           <h3 class="h6">Role reward</h3>
           <form id="rewardForm" class="d-grid gap-2">
+            <fieldset id="rewardFields" class="d-grid gap-2" disabled>
             <label class="visually-hidden" for="rewardThreshold">Threshold</label>
             <input id="rewardThreshold" class="form-control form-control-sm" type="number" min="1" max="1000000" placeholder="threshold" />
             <label class="visually-hidden" for="rewardRole">Role id</label>
             <input id="rewardRole" class="form-control form-control-sm" placeholder="role id" />
             <div class="d-flex gap-2">
-              <button class="btn btn-sm btn-primary" type="submit">Add reward</button>
+              <button class="btn btn-sm btn-primary" type="submit" id="rewardSave">Add reward</button>
               <button id="rewardDelete" class="btn btn-sm btn-outline-danger" type="button">Delete</button>
             </div>
+            </fieldset>
           </form>
           <div id="rewardStatus" class="form-text" role="status"></div>
         </div>
         <div class="col-md-4">
           <h3 class="h6">Bonus invites</h3>
           <form id="bonusForm" class="d-grid gap-2">
+            <fieldset id="bonusFields" class="d-grid gap-2" disabled>
             <label class="visually-hidden" for="bonusUser">User id</label>
             <input id="bonusUser" class="form-control form-control-sm" placeholder="user id" />
+            <div id="bonusPreview" class="form-text">Select a guild and enter user id.</div>
             <label class="visually-hidden" for="bonusDelta">Delta</label>
             <input id="bonusDelta" class="form-control form-control-sm" type="number" min="-10000" max="10000" placeholder="delta (≠0)" />
-            <button class="btn btn-sm btn-primary" type="submit">Adjust bonus</button>
+            <button class="btn btn-sm btn-primary" type="submit" id="bonusSave">Adjust bonus</button>
+            </fieldset>
           </form>
           <div id="bonusStatus" class="form-text" role="status"></div>
         </div>
       </div>
+      <p class="form-text mt-3 mb-0">Exports default to 200 rows (max 1000 leaderboard / 5000 joins). Use API limit param for more.</p>
     </div>
   </section>
 </main>
@@ -1018,7 +1058,14 @@ function renderGuildList() {
     btn.onclick = () => loadConfig(g);
     container.appendChild(btn);
   });
+  toggleManage(selectedGuild !== null);
   refreshExports();
+}
+function toggleManage(enabled) {
+  for (const id of ['labelFields', 'rewardFields', 'bonusFields']) {
+    const fs = document.getElementById(id);
+    if (fs) fs.disabled = !enabled;
+  }
 }
 async function loadGuilds() {
   setStatus('guildsStatus', 'Loading guilds…');
@@ -1048,6 +1095,7 @@ async function loadConfig(guildId) {
     fillConfig(loadedConfig);
     document.getElementById('configFields').disabled = false;
     document.getElementById('refreshGuildData').disabled = false;
+    toggleManage(true);
     renderGuildList();
     setStatus('configStatus', 'Loaded ' + guildId);
     loadGuildData(guildId, seq);
@@ -1200,18 +1248,38 @@ document.getElementById('guildLoadForm').onsubmit = (e) => {
 function guildBase() { return selectedGuild ? '/api/guilds/' + encodeURIComponent(selectedGuild) : null; }
 function refreshExports() {
   const base = guildBase();
-  document.getElementById('exportLeaderboard').href = base ? base + '/export?type=leaderboard' : '#';
-  document.getElementById('exportJoins').href = base ? base + '/export?type=joins' : '#';
+  for (const id of ['exportLeaderboard', 'exportJoins']) {
+    const link = document.getElementById(id);
+    if (!link) continue;
+    if (base) {
+      link.href = base + '/export?type=' + (id === 'exportLeaderboard' ? 'leaderboard&limit=200' : 'joins&limit=200');
+      link.removeAttribute('aria-disabled');
+      link.classList.remove('disabled');
+      link.tabIndex = 0;
+    } else {
+      link.href = '#';
+      link.setAttribute('aria-disabled', 'true');
+      link.classList.add('disabled');
+      link.tabIndex = -1;
+    }
+  }
+}
+function setBusy(id, busy, label) {
+  const btn = document.getElementById(id);
+  if (btn) { btn.disabled = busy; if (label) btn.textContent = busy ? 'Saving…' : label; }
 }
 document.getElementById('labelForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
   if (!base) { setStatus('labelStatus', 'No guild selected', true); return; }
+  setBusy('labelSave', true);
+  setStatus('labelStatus', 'Saving…');
   try {
     await api(base + '/labels', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ inviteCode: document.getElementById('labelCode').value.trim(), label: document.getElementById('labelText').value.trim(), autoRoleId: document.getElementById('labelRole').value.trim() || null }) });
     setStatus('labelStatus', 'Saved');
     loadConfig(selectedGuild);
   } catch (err) { setStatus('labelStatus', issuesText(err.data) || err.message, true); }
+  finally { setBusy('labelSave', false, 'Save label'); }
 };
 document.getElementById('labelDelete').onclick = async () => {
   const base = guildBase();
@@ -1225,11 +1293,14 @@ document.getElementById('rewardForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
   if (!base) { setStatus('rewardStatus', 'No guild selected', true); return; }
+  setBusy('rewardSave', true);
+  setStatus('rewardStatus', 'Saving…');
   try {
     await api(base + '/role-rewards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threshold: Number(document.getElementById('rewardThreshold').value), roleId: document.getElementById('rewardRole').value.trim() }) });
     setStatus('rewardStatus', 'Saved');
     loadConfig(selectedGuild);
   } catch (err) { setStatus('rewardStatus', issuesText(err.data) || err.message, true); }
+  finally { setBusy('rewardSave', false, 'Add reward'); }
 };
 document.getElementById('rewardDelete').onclick = async () => {
   const base = guildBase();
@@ -1243,11 +1314,23 @@ document.getElementById('bonusForm').onsubmit = async (e) => {
   e.preventDefault();
   const base = guildBase();
   if (!base) { setStatus('bonusStatus', 'No guild selected', true); return; }
+  setBusy('bonusSave', true);
+  setStatus('bonusStatus', 'Saving…');
   try {
     const data = await api(base + '/bonus', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: document.getElementById('bonusUser').value.trim(), delta: Number(document.getElementById('bonusDelta').value) }) });
-    setStatus('bonusStatus', 'Total: ' + data.total);
+    setStatus('bonusStatus', data.total < 0 ? 'Total: ' + data.total + ' (hidden from leaderboard ≤0)' : 'Total: ' + data.total);
     loadConfig(selectedGuild);
   } catch (err) { setStatus('bonusStatus', issuesText(err.data) || err.message, true); }
+  finally { setBusy('bonusSave', false, 'Adjust bonus'); }
+};
+document.getElementById('bonusUser').onchange = async () => {
+  const base = guildBase();
+  const userId = document.getElementById('bonusUser').value.trim();
+  if (!base || !/^d{17,20}$/.test(userId)) return;
+  try {
+    const data = await api(base + '/bonus/' + encodeURIComponent(userId));
+    document.getElementById('bonusPreview').textContent = 'Current: bonus ' + data.bonus + ', validated ' + data.validated + ', total ' + data.total;
+  } catch { document.getElementById('bonusPreview').textContent = 'No record yet.'; }
 };
 loadOverview();
 loadGuilds();

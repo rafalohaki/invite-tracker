@@ -294,6 +294,66 @@ describe('admin panel API', () => {
         expect(noAuthExport.status).toBe(401);
     });
 
+    test('rejects malformed json and oversized limit clamp', async () => {
+        const badJson = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/labels', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: '{bad',
+            }),
+        );
+        expect(badJson.status).toBe(400);
+
+        const lb = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/export?type=leaderboard&limit=99999'),
+        );
+        expect(lb.status).toBe(200);
+
+        const joins = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678/export?type=joins&limit=10'),
+        );
+        expect(joins.status).toBe(200);
+        expect(joins.headers.get('content-type')).toContain('text/csv');
+        const joinsText = await joins.text();
+        expect(joinsText.split('\n')[0]?.trim()).toBe(
+            'inviteeId,inviterId,inviteCode,status,joinedAt,validatedAt,leftAt',
+        );
+    });
+
+    test('rejects out-of-range bonus delta', async () => {
+        for (const delta of [10001, -10001]) {
+            const res = await app.fetch(
+                new Request('http://localhost/api/guilds/123456789012345678/bonus', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ userId: '123456789012345681', delta }),
+                }),
+            );
+            expect(res.status).toBe(400);
+        }
+    });
+
+    test('logout clears session cookie', async () => {
+        const res = await app.fetch(new Request('http://localhost/logout', { method: 'POST' }));
+        expect(res.status).toBe(302);
+        expect(res.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+    });
+
+    test('bearer brute force is rate limited', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        let last = 200;
+        for (let i = 0; i < 25; i++) {
+            const res = await protectedApp.fetch(
+                new Request('http://localhost/api/settings', {
+                    headers: { authorization: 'Bearer wrong' },
+                }),
+            );
+            last = res.status;
+            if (last === 429) break;
+        }
+        expect(last).toBe(429);
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {
