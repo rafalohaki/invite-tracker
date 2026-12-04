@@ -399,6 +399,37 @@ export class EventRepository {
             .all(seriesId);
     }
 
+    listActiveEventsWithoutStartAnnouncement(limit = 50): EventRow[] {
+        return this.db
+            .query<EventRow, [number]>(
+                `SELECT * FROM Events
+                 WHERE status = 'active' AND announcedStartAt IS NULL
+                 ORDER BY startsAt, id LIMIT ?`,
+            )
+            .all(limit);
+    }
+
+    listEndedEventsWithoutEndAnnouncement(limit = 50): EventRow[] {
+        return this.db
+            .query<EventRow, [number]>(
+                `SELECT * FROM Events
+                 WHERE status = 'ended' AND announcedEndAt IS NULL
+                 ORDER BY endsAt, id LIMIT ?`,
+            )
+            .all(limit);
+    }
+
+    listEventsWithPendingAwards(limit = 50): EventRow[] {
+        return this.db
+            .query<EventRow, [number]>(
+                `SELECT DISTINCT e.* FROM Events e
+                 JOIN EventAwards a ON a.eventId = e.id
+                 WHERE e.status = 'ended' AND a.status IN ('pending', 'failed')
+                 ORDER BY e.endsAt, e.id LIMIT ?`,
+            )
+            .all(limit);
+    }
+
     // --------------------------------------------------------------- entries
 
     upsertEntry(eventId: string, userId: string, score: number, note: string | null): EventEntryRow {

@@ -5,6 +5,11 @@
 #   'custom': Uses the 'custom' section, falling back to 'en' if a key is missing in 'custom'.
 
 en: # Default English strings (MUST be present)
+  ## Events
+  events:
+    started: "🎉 Event **{name}** started! Ends {endsAt}."
+    ended: "🏁 Event **{name}** ended. Rewards are being applied."
+
   ## Invite Command
   invite:
     embed_title: "{username}'s Invite Link"
@@ -104,6 +109,11 @@ en: # Default English strings (MUST be present)
     activity_text: "/invite | /leaderboard" # <-- CORRECTLY NESTED KEY
 
 custom: # Add your custom language translations here
+  ## Events
+  events:
+    started: "🎉 Event **{name}** wystartował! Koniec {endsAt}."
+    ended: "🏁 Event **{name}** zakończony. Nagrody są przyznawane."
+
   ## Invite Command
   invite:
     embed_title: "Link Zaproszenia {username}"
