@@ -462,6 +462,27 @@ describe('admin panel API', () => {
         }
     });
 
+    test('login rejects cross-origin posts but allows TLS proxy origin', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const evil = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://evil.example' },
+                body: 'token=secret',
+            }),
+        );
+        expect(evil.status).toBe(403);
+
+        const proxied = await protectedApp.fetch(
+            new Request('http://localhost/login', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://localhost' },
+                body: 'token=secret',
+            }),
+        );
+        expect(proxied.status).toBe(302);
+    });
+
     test('creates, reads, partially updates and deletes guild config', async () => {
         const create = await app.fetch(
             new Request('http://localhost/api/guilds/123456789012345678', {

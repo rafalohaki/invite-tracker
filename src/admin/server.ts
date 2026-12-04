@@ -349,12 +349,19 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const clientIp = options.clientIp ?? ((req: Request) => getClientIp(req));
 
     function pruneMap(bucket: Map<string, number[]>, now: number): void {
-        if (bucket.size < 1000) return;
         for (const [k, v] of bucket) {
             const fresh = v.filter((t) => now - t < 60_000);
             if (fresh.length === 0) bucket.delete(k);
             else bucket.set(k, fresh);
-            if (bucket.size < 500) break;
+        }
+        if (bucket.size > 500) {
+            let removed = 0;
+            for (const k of bucket.keys()) {
+                if (bucket.size <= 500) break;
+                bucket.delete(k);
+                removed++;
+                if (removed > 1000) break;
+            }
         }
     }
 
@@ -371,6 +378,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     function recordAuthFailure(req: Request): void {
         const key = `${clientIp(req)}`;
         const now = Date.now();
+        pruneMap(bearerFailures, now);
         const attempts = (bearerFailures.get(key) ?? []).filter((t) => now - t < 60_000);
         attempts.push(now);
         bearerFailures.set(key, attempts.slice(-20));
@@ -382,16 +390,11 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
 
     async function handleApi(req: Request, url: URL): Promise<Response> {
         if (['POST', 'PUT', 'DELETE'].includes(req.method)) {
-            const origin = req.headers.get('origin');
-            if (options.token && origin && !sameOrigin(req, url)) {
+            if (!sameOrigin(req, url)) {
                 return json({ error: 'invalid origin' }, 403);
             }
             const contentType = req.headers.get('content-type') ?? '';
-            if (
-                contentType &&
-                !contentType.includes('application/json') &&
-                !contentType.includes('x-www-form-urlencoded')
-            ) {
+            if (contentType && !contentType.includes('application/json')) {
                 return json({ error: 'invalid content type' }, 415);
             }
         }
@@ -1424,12 +1427,8 @@ loadSettings();
             }
             if (req.method === 'POST') {
                 const ip = clientIp(req);
-                const origin = req.headers.get('origin');
-                if (options.token && origin) {
-                    const allowed = new URL(url).origin;
-                    if (origin !== allowed) {
-                        return json({ error: 'invalid origin' }, 403);
-                    }
+                if (!sameOrigin(req, url)) {
+                    return json({ error: 'invalid origin' }, 403);
                 }
                 const ipNow = Date.now();
                 pruneMap(loginAttempts, ipNow);

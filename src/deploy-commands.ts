@@ -13,6 +13,11 @@ import { createRepositories } from '@/db/repositories/index.ts';
 import type { AppContext } from '@/types/discord.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
 
+if (!process.env['DISCORD_TOKEN'] || !process.env['CLIENT_ID']) {
+    console.warn('[Deploy] Skipping slash-command deploy: DISCORD_TOKEN/CLIENT_ID not configured.');
+    process.exit(0);
+}
+
 // We only need command metadata to deploy, not a live DB. But buildCommands(ctx) wants ctx,
 // so we create a throwaway in-memory DB rather than touching the real one.
 const db = createDb(':memory:');

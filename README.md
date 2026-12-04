@@ -124,17 +124,19 @@ bun run admin
 # http://127.0.0.1:3000
 ```
 
-- `ADMIN_TOKEN` protects `/api/*` with `Authorization: Bearer <token>`.
-- Global settings are stored in SQLite (`AppSettings`); the bot loads them into `process.env` on boot and they override `.env` for bot keys.
+- `ADMIN_TOKEN` is required. Login sets an `HttpOnly; SameSite=Strict` cookie; API also accepts `Authorization: Bearer <token>`.
+- `ADMIN_ALLOW_INSECURE=1` is a local-development escape hatch only; never use it on a public bind.
+- Global settings are stored in SQLite (`AppSettings`); the bot loads them into `process.env` on boot and they override `.env` for bot keys. Changes apply after a bot restart.
 - `DATABASE_PATH` and `ADMIN_*` stay environment-only to avoid split-brain and panel lockout.
-- Guild config, invites, joins, labels, role rewards, and overview stats are available in the UI/API.
-- The panel binds to `127.0.0.1` by default. Use a reverse proxy for remote access.
+- Guild config, invites, joins, labels, role rewards, bonus adjustments, and CSV exports are available in the UI/API.
+- The panel binds to `127.0.0.1` by default. Set `ADMIN_HOST=0.0.0.0` only behind a reverse proxy with TLS.
+- `/api/health` checks SQLite and returns `503` when the DB is unavailable.
 
 ## Development
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (133 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (164 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit
