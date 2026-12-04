@@ -11,6 +11,9 @@
     "scripts": {
         "start": "bun src/index.ts",
         "dev": "bun --watch src/index.ts",
+        "admin": "bun src/admin/server.ts",
+        "admin:dev": "bun --watch src/admin/server.ts",
+        "deploy": "bun run deploy:commands",
         "deploy:commands": "bun src/deploy-commands.ts",
         "test": "bun test",
         "test:watch": "bun test --watch",
@@ -21,6 +24,7 @@
         "verify": "bun run lint && bun run typecheck && bun run test"
     },
     "dependencies": {
+        "bootstrap": "^5.3.9",
         "discord.js": "~14.26.4",
         "js-yaml": "^4.2.0",
         "zod": "^4.4.3"

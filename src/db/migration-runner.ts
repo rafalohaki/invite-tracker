@@ -31,7 +31,7 @@ export function runMigrations(db: Database): void {
     const appliedRows = db.query('SELECT name FROM _migrations').all() as MigrationRow[];
     const applied = new Set(appliedRows.map((r) => r.name));
 
-    const insertApplied = db.prepare('INSERT INTO _migrations (name) VALUES (?)');
+    const insertApplied = db.prepare('INSERT OR IGNORE INTO _migrations (name) VALUES (?)');
 
     for (const file of files) {
         if (applied.has(file)) continue;

@@ -1,5 +1,6 @@
 import { createClient } from '@/client.ts';
 import { buildCommands } from '@/commands/index.ts';
+import { loadSettingsIntoEnv } from '@/config/bootstrap.ts';
 import { env } from '@/config/env.ts';
 import { createDb } from '@/db/client.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
@@ -7,6 +8,34 @@ import { registerEvents } from '@/events/index.ts';
 import { loadTranslations } from '@/i18n/translator.ts';
 import type { AppContext } from '@/types/discord.ts';
 import { configuredLogLevel, logError, logInfo } from '@/utils/logger.ts';
+
+if (!process.env['DISCORD_TOKEN']) process.env['DISCORD_TOKEN'] = 'admin-panel-placeholder';
+if (!process.env['CLIENT_ID']) process.env['CLIENT_ID'] = '000000000000000000';
+
+const bootstrapDb = createDb(process.env['DATABASE_PATH'] ?? './invites.db');
+loadSettingsIntoEnv(bootstrapDb);
+bootstrapDb.close();
+
+const hasDiscordCredentials = Boolean(
+    process.env['DISCORD_TOKEN'] &&
+        process.env['CLIENT_ID'] &&
+        process.env['DISCORD_TOKEN'] !== 'admin-panel-placeholder' &&
+        process.env['CLIENT_ID'] !== '000000000000000000',
+);
+if (!hasDiscordCredentials) {
+    const { startAdminServer } = await import('@/admin/server.ts');
+    const envPort = Number(process.env['SERVER_PORT'] ?? process.env['ADMIN_PORT'] ?? 3000);
+    const port = Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 3000;
+    const token = process.env['ADMIN_TOKEN'];
+    startAdminServer({
+        port,
+        host: token ? '0.0.0.0' : '127.0.0.1',
+        dbPath: process.env['DATABASE_PATH'] ?? './invites.db',
+        ...(token ? { token } : {}),
+    });
+    console.warn('[Config] Missing DISCORD_TOKEN/CLIENT_ID; admin panel is running for setup');
+    await new Promise(() => {});
+}
 
 logInfo('Bot booting…');
 logInfo(`[Config] Log Level: ${configuredLogLevel()}`);

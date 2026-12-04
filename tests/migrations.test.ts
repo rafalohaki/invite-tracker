@@ -39,6 +39,7 @@ describe('migrations', () => {
             '005_bonus_invites.sql',
             '006_guild_config_extensions.sql',
             '007_invite_labels.sql',
+            '008_app_settings.sql',
         ]);
     });
 

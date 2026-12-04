@@ -7,6 +7,7 @@ import type {
     Collection,
     SharedSlashCommand,
 } from 'discord.js';
+import type { AppSettingsRepository } from '@/db/repositories/app-settings.ts';
 import type { BonusInvitesRepository } from '@/db/repositories/bonus-invites.ts';
 import type { GuildConfigRepository } from '@/db/repositories/guild-config.ts';
 import type { InviteLabelsRepository } from '@/db/repositories/invite-labels.ts';
@@ -16,6 +17,7 @@ import type { TrackedJoinsRepository } from '@/db/repositories/tracked-joins.ts'
 import type { UserInvitesRepository } from '@/db/repositories/user-invites.ts';
 
 export interface Repositories {
+    appSettings: AppSettingsRepository;
     userInvites: UserInvitesRepository;
     trackedJoins: TrackedJoinsRepository;
     guildConfig: GuildConfigRepository;

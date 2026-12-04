@@ -115,6 +115,21 @@ To redeploy slash commands after changing them:
 docker compose -f deploy/docker-compose.yml run --rm bot bun src/deploy-commands.ts
 ```
 
+## Admin panel
+
+Pure Bun + TypeScript panel (`Bun.serve`, `bun:sqlite`) for global settings and per-guild data.
+
+```bash
+bun run admin
+# http://127.0.0.1:3000
+```
+
+- `ADMIN_TOKEN` protects `/api/*` with `Authorization: Bearer <token>`.
+- Global settings are stored in SQLite (`AppSettings`); the bot loads them into `process.env` on boot and they override `.env` for bot keys.
+- `DATABASE_PATH` and `ADMIN_*` stay environment-only to avoid split-brain and panel lockout.
+- Guild config, invites, joins, labels, role rewards, and overview stats are available in the UI/API.
+- The panel binds to `127.0.0.1` by default. Use a reverse proxy for remote access.
+
 ## Development
 
 ```bash

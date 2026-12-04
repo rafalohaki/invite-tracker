@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import type { Repositories } from '@/types/discord.ts';
+import { AppSettingsRepository } from './app-settings.ts';
 import { BonusInvitesRepository } from './bonus-invites.ts';
 import { GuildConfigRepository } from './guild-config.ts';
 import { InviteLabelsRepository } from './invite-labels.ts';
@@ -16,6 +17,7 @@ import { UserInvitesRepository } from './user-invites.ts';
  */
 export function createRepositories(db: Database): Repositories {
     return {
+        appSettings: new AppSettingsRepository(db),
         userInvites: new UserInvitesRepository(db),
         trackedJoins: new TrackedJoinsRepository(db),
         guildConfig: new GuildConfigRepository(db),

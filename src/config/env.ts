@@ -41,6 +41,15 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+/** Validate a single setting value against the same zod schema used at boot. */
+export function validateEnvSetting(key: string, value: string): string | null {
+    const schema = envSchema.shape[key as keyof typeof envSchema.shape];
+    if (!schema) return `unknown setting: ${key}`;
+    const result = schema.safeParse(value);
+    if (result.success) return null;
+    return result.error.issues[0]?.message ?? 'invalid value';
+}
+
 let cached: Env | undefined;
 
 /**
