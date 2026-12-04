@@ -124,10 +124,12 @@ bun run admin
 # http://127.0.0.1:3000
 ```
 
-- `ADMIN_TOKEN` is required. Login sets an `HttpOnly; SameSite=Strict` cookie; API also accepts `Authorization: Bearer <token>`.
+When `ADMIN_TOKEN` is set, the bot starts the panel in the same process. Standalone `bun run admin` works too.
+
+- `ADMIN_TOKEN` enables the panel and is required. Login sets an `HttpOnly; SameSite=Strict` cookie; API also accepts `Authorization: Bearer <token>`.
 - `ADMIN_ALLOW_INSECURE=1` is a local-development escape hatch only; never use it on a public bind.
 - Global settings are stored in SQLite (`AppSettings`); the bot loads them into `process.env` on boot and they override `.env` for bot keys. Changes apply after a bot restart.
-- `DATABASE_PATH` and `ADMIN_*` stay environment-only to avoid split-brain and panel lockout.
+- `DATABASE_PATH` and `ADMIN_*` stay environment-only to avoid split-brain and panel lockout. Combined mode always uses `DATABASE_PATH`.
 - Guild config, invites, joins, labels, role rewards, bonus adjustments, and CSV exports are available in the UI/API.
 - The panel binds to `127.0.0.1` by default. Set `ADMIN_HOST=0.0.0.0` only behind a reverse proxy with TLS.
 - `/api/health` checks SQLite and returns `503` when the DB is unavailable.

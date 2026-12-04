@@ -24,24 +24,29 @@ const hasDiscordCredentials = Boolean(
 );
 
 const adminToken = process.env['ADMIN_TOKEN'];
-const adminPortRaw = Number(process.env['SERVER_PORT'] ?? process.env['ADMIN_PORT'] ?? 3000);
+const adminPortRaw = Number(process.env['ADMIN_PORT'] ?? process.env['SERVER_PORT'] ?? 3000);
 const adminPort = Number.isInteger(adminPortRaw) && adminPortRaw > 0 && adminPortRaw <= 65535 ? adminPortRaw : 3000;
-const adminHost = process.env['ADMIN_HOST'] ?? (adminToken ? '0.0.0.0' : '127.0.0.1');
-const adminDbPath = process.env['ADMIN_DB_PATH'] ?? process.env['DATABASE_PATH'] ?? './invites.db';
-const shouldStartAdmin = Boolean(adminToken) || Boolean(process.env['SERVER_PORT']);
+const adminHost = process.env['ADMIN_HOST'] ?? '127.0.0.1';
+const adminDbPath = process.env['DATABASE_PATH'] ?? './invites.db';
+const shouldStartAdmin = Boolean(adminToken);
+let adminHandle: { stop(): void } | undefined;
 
-if (shouldStartAdmin) {
-    const { startAdminServer } = await import('@/admin/server.ts');
-    startAdminServer({
-        port: adminPort,
-        host: adminHost,
-        dbPath: adminDbPath,
-        ...(adminToken ? { token: adminToken } : {}),
-    });
+if (shouldStartAdmin && adminToken) {
+    try {
+        const { startAdminServer } = await import('@/admin/server.ts');
+        adminHandle = startAdminServer({
+            port: adminPort,
+            host: adminHost,
+            dbPath: adminDbPath,
+            token: adminToken,
+        });
+    } catch (err) {
+        logError('[Config] Admin panel failed to start; continuing bot only:', err);
+    }
 }
 
 if (!hasDiscordCredentials) {
-    if (!shouldStartAdmin) {
+    if (!adminHandle) {
         console.error('[Config] Missing DISCORD_TOKEN/CLIENT_ID and admin panel is disabled.');
         process.exit(1);
     }
@@ -88,6 +93,12 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
         logInfo('Discord client destroyed.');
     } catch (err) {
         logError('Failed to destroy client:', err);
+    }
+    try {
+        adminHandle?.stop();
+        if (adminHandle) logInfo('Admin panel stopped.');
+    } catch (err) {
+        logError('Failed to stop admin panel:', err);
     }
     try {
         db.close();

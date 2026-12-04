@@ -1593,7 +1593,11 @@ export interface AdminServerOptions {
     dbPath?: string;
 }
 
-export function startAdminServer(options: AdminServerOptions = {}): void {
+export interface AdminServerHandle {
+    stop(): void;
+}
+
+export function startAdminServer(options: AdminServerOptions = {}): AdminServerHandle {
     envVars.DISCORD_TOKEN ??= 'admin-panel-placeholder';
     envVars.CLIENT_ID ??= '000000000000000000';
 
@@ -1629,6 +1633,12 @@ export function startAdminServer(options: AdminServerOptions = {}): void {
     });
     server = Bun.serve({ port, hostname: host, fetch: app.fetch, maxRequestBodySize: 1_000_000 });
     console.log(`Admin panel listening on http://${host}:${port}`);
+    return {
+        stop() {
+            server?.stop(true);
+            db.close();
+        },
+    };
 }
 
 if (import.meta.main) {
