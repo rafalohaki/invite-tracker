@@ -20,4 +20,5 @@ export const ENV_ONLY_SETTING_KEYS = new Set([
     'ADMIN_PORT',
     'ADMIN_TOKEN',
     'ADMIN_DB_PATH',
+    'ADMIN_PUBLIC_URL',
 ]);

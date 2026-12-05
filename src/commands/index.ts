@@ -8,6 +8,7 @@ import { buildInviteLabelsCommand } from './invite-labels.ts';
 import { buildInviteSourcesCommand } from './invite-sources.ts';
 import { buildInvitedCommand } from './invited.ts';
 import { buildLeaderboardCommand } from './leaderboard.ts';
+import { buildPanelCommand } from './panel.ts';
 import { buildRoleRewardsCommand } from './role-rewards.ts';
 import { buildServerStatsCommand } from './server-stats.ts';
 import { buildWhoInvitedCommand } from './who-invited.ts';
@@ -26,5 +27,6 @@ export function buildCommands(ctx: AppContext): Command[] {
         buildInviteLabelsCommand(ctx),
         buildInviteSourcesCommand(ctx),
         buildExportCommand(ctx),
+        buildPanelCommand(ctx),
     ];
 }

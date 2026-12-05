@@ -7,13 +7,23 @@
  */
 import { REST, Routes } from 'discord.js';
 import { buildCommands } from '@/commands/index.ts';
+import { loadSettingsIntoEnv } from '@/config/bootstrap.ts';
 import { env } from '@/config/env.ts';
 import { createDb } from '@/db/client.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
 import type { AppContext } from '@/types/discord.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
 
-if (!process.env['DISCORD_TOKEN'] || !process.env['CLIENT_ID']) {
+if (!process.env['DISCORD_TOKEN']) process.env['DISCORD_TOKEN'] = 'deploy-placeholder';
+if (!process.env['CLIENT_ID']) process.env['CLIENT_ID'] = '000000000000000000';
+const bootstrapDb = createDb(process.env['DATABASE_PATH'] ?? './invites.db');
+loadSettingsIntoEnv(bootstrapDb);
+bootstrapDb.close();
+if (
+    !process.env['DISCORD_TOKEN'] ||
+    process.env['DISCORD_TOKEN'] === 'deploy-placeholder' ||
+    !process.env['CLIENT_ID']
+) {
     console.warn('[Deploy] Skipping slash-command deploy: DISCORD_TOKEN/CLIENT_ID not configured.');
     process.exit(0);
 }

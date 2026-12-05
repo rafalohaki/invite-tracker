@@ -21,6 +21,7 @@ const envSchema = z.object({
     TEST_GUILD_ID: z.string().optional(),
 
     ADMIN_IDS: csvSchema,
+    ADMIN_PUBLIC_URL: z.string().url().optional(),
 
     LOG_LEVEL: z.enum(['DEBUG', 'INFO', 'WARN', 'ERROR']).default('INFO'),
 
