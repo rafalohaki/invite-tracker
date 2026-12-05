@@ -134,6 +134,15 @@ When `ADMIN_TOKEN` is set, the bot starts the panel in the same process. Standal
 - The panel binds to `127.0.0.1` by default. Set `ADMIN_HOST=0.0.0.0` only behind a reverse proxy with TLS.
 - `/api/health` checks SQLite and returns `503` when the DB is unavailable.
 
+## Ranking channel
+
+Set `ranking_channel_id` per guild with `/config set ranking_channel_id <channelId>` or in the admin panel.
+
+- Saving the channel immediately creates the ranking message.
+- The bot edits that same message every 10 minutes — no message spam.
+- If the message is deleted, the next update creates a new one.
+- Changing the channel clears the stored message ID.
+
 ## Events
 
 Invite contests, milestones and custom events are managed from the admin panel's **Eventy** section.

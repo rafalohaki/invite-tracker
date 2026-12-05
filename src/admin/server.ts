@@ -10,6 +10,7 @@ import type { ConfigKey } from '@/db/repositories/guild-config.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
 import { getEventRanking } from '@/services/event-ranking.ts';
 import { prepareEventAwards } from '@/services/event-rewards.ts';
+import { updateGuildRanking } from '@/services/ranking-channel.ts';
 import type { EventSeriesRow } from '@/types/db.ts';
 import type { AppClient } from '@/types/discord.ts';
 import { toCsv } from '@/utils/csv.ts';
@@ -57,6 +58,11 @@ const ConfigUpdateSchema = z
         anti_cheat_window_days: z.union([z.literal(null), z.coerce.number().int().min(0).max(365)]).optional(),
         min_account_age_days: z.union([z.literal(null), z.coerce.number().int().min(0).max(365)]).optional(),
         log_channel_id: z
+            .string()
+            .regex(/^\d{17,20}$/)
+            .nullable()
+            .optional(),
+        ranking_channel_id: z
             .string()
             .regex(/^\d{17,20}$/)
             .nullable()
@@ -183,6 +189,7 @@ function readGuildConfig(db: Database, guildId: string) {
         anti_cheat_window_days: num('ANTI_CHEAT_WINDOW_DAYS', 30),
         min_account_age_days: num('MIN_ACCOUNT_AGE_DAYS', 0),
         log_channel_id: null as string | null,
+        ranking_channel_id: null as string | null,
     };
     return row
         ? {
@@ -193,6 +200,8 @@ function readGuildConfig(db: Database, guildId: string) {
               anti_cheat_window_days: row.anti_cheat_window_days ?? defaults.anti_cheat_window_days,
               min_account_age_days: row.min_account_age_days ?? defaults.min_account_age_days,
               log_channel_id: row.log_channel_id ?? defaults.log_channel_id,
+              ranking_channel_id: row.ranking_channel_id ?? defaults.ranking_channel_id,
+              ranking_message_id: row.ranking_message_id ?? null,
               updatedAt: row.updatedAt,
           }
         : { ...defaults, updatedAt: null };
@@ -1293,9 +1302,22 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                     if (parsed.data.log_channel_id !== undefined) {
                         repos.guildConfig.set(guildId, 'log_channel_id', parsed.data.log_channel_id);
                     }
+                    if (parsed.data.ranking_channel_id !== undefined) {
+                        repos.guildConfig.set(guildId, 'ranking_channel_id', parsed.data.ranking_channel_id);
+                    }
                 });
                 applyConfig();
-                return json({ guildId, config: readGuildConfig(db, guildId) });
+                const savedConfig = readGuildConfig(db, guildId);
+                if (options.client && savedConfig.ranking_channel_id) {
+                    await updateGuildRanking(
+                        options.client,
+                        { db, repos },
+                        guildId,
+                        savedConfig.ranking_channel_id,
+                        savedConfig.ranking_message_id ?? null,
+                    );
+                }
+                return json({ guildId, config: savedConfig });
             }
             if (req.method === 'DELETE') {
                 repos.guildConfig.deleteForGuild(guildId);
@@ -1487,6 +1509,11 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
                 <label class="form-label" for="log_channel_id">ID kanału logów</label>
                 <input class="form-control" id="log_channel_id" name="log_channel_id" />
                 <div class="form-text">Kanał logów dołączeń i opuszczeń.</div>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label" for="ranking_channel_id">ID kanału rankingu</label>
+                <input class="form-control" id="ranking_channel_id" name="ranking_channel_id" />
+                <div class="form-text">Bot utworzy tam ranking i będzie go odświeżał co 10 min.</div>
               </div>
               <div class="col-12 d-flex gap-2">
                 <button type="submit" class="btn btn-primary" id="saveConfig">Zapisz</button>
@@ -1833,7 +1860,7 @@ async function loadGuilds() {
 }
 function fillConfig(cfg) {
   const form = document.getElementById('configForm');
-  for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id']) {
+  for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id','ranking_channel_id']) {
     const input = form.elements.namedItem(key);
     if (input) input.value = cfg[key] === null || cfg[key] === undefined ? '' : cfg[key];
   }
@@ -1999,7 +2026,7 @@ document.getElementById('configForm').onsubmit = async (e) => {
   if (!selectedGuild) { setStatus('configStatus', 'Najpierw wybierz serwer', true); return; }
   const form = e.target;
   const payload = {};
-  for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id']) {
+  for (const key of ['validation_period_days','welcome_channel_id','welcome_template','locale','anti_cheat_window_days','min_account_age_days','log_channel_id','ranking_channel_id']) {
     const v = form.elements.namedItem(key).value;
     const original = loadedConfig[key] === null || loadedConfig[key] === undefined ? '' : loadedConfig[key];
     if (String(original) !== String(v)) payload[key] = v === '' ? null : v;

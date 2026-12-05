@@ -2,6 +2,7 @@ import { ActivityType, Events } from 'discord.js';
 import { t } from '@/i18n/translator.ts';
 import { startEventScheduler } from '@/services/event-scheduler.ts';
 import { cacheGuildInvites } from '@/services/invite-cache.ts';
+import { startRankingScheduler } from '@/services/ranking-channel.ts';
 import { startValidationScheduler } from '@/services/validation.ts';
 import type { AppClient, AppContext } from '@/types/discord.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
@@ -9,6 +10,7 @@ import { logError, logInfo } from '@/utils/logger.ts';
 export interface ReadyHandles {
     cancelValidation: () => void;
     stopEventScheduler: () => Promise<void>;
+    stopRankingScheduler: () => Promise<void>;
 }
 
 export function registerReady(client: AppClient, ctx: AppContext, handles: ReadyHandles): void {
@@ -39,6 +41,8 @@ export function registerReady(client: AppClient, ctx: AppContext, handles: Ready
             handles.cancelValidation = () => scheduler.cancel();
             const eventScheduler = startEventScheduler(client, ctx);
             handles.stopEventScheduler = () => eventScheduler.stop();
+            const rankingScheduler = startRankingScheduler(client, ctx);
+            handles.stopRankingScheduler = () => rankingScheduler.stop();
         } catch (err) {
             logError('[Ready] Critical error during init:', err);
         }

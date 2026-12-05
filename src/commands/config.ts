@@ -13,7 +13,8 @@ import { z } from 'zod';
 import { EMBED_COLORS } from '@/config/constants.ts';
 import { CONFIG_KEYS, type ConfigKey } from '@/db/repositories/guild-config.ts';
 import { t } from '@/i18n/translator.ts';
-import type { AppContext, Command } from '@/types/discord.ts';
+import { updateGuildRanking } from '@/services/ranking-channel.ts';
+import type { AppClient, AppContext, Command } from '@/types/discord.ts';
 import { getErrorMessage } from '@/utils/errors.ts';
 import { logError, logInfo, logWarn } from '@/utils/logger.ts';
 
@@ -27,6 +28,7 @@ const ConfigValueSchema = {
     anti_cheat_window_days: z.coerce.number().int().min(1).max(365),
     min_account_age_days: z.coerce.number().int().min(0).max(365),
     log_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
+    ranking_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
 } satisfies Record<ConfigKey, z.ZodType>;
 
 function isConfigKey(input: string): input is ConfigKey {
@@ -149,6 +151,16 @@ export function buildConfigCommand(ctx: AppContext): Command {
                         return;
                     }
                     ctx.repos.guildConfig.set(guild.id, rawKey, parsed.data as string | number);
+                    if (rawKey === 'ranking_channel_id' && parsed.data) {
+                        const cfg = ctx.repos.guildConfig.getOrDefault(guild.id);
+                        await updateGuildRanking(
+                            interaction.client as AppClient,
+                            ctx,
+                            guild.id,
+                            String(parsed.data),
+                            cfg.ranking_message_id,
+                        );
+                    }
                     logInfo(`${prefix} Set \`${rawKey}\` = ${JSON.stringify(parsed.data)}.`);
                     await interaction.reply({
                         content: `\`${rawKey}\` set successfully.`,

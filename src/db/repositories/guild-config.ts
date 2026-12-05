@@ -10,6 +10,7 @@ export const CONFIG_KEYS = [
     'anti_cheat_window_days',
     'min_account_age_days',
     'log_channel_id',
+    'ranking_channel_id',
 ] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
@@ -21,6 +22,8 @@ export interface ResolvedGuildConfig {
     anti_cheat_window_days: number;
     min_account_age_days: number;
     log_channel_id: string | null;
+    ranking_channel_id: string | null;
+    ranking_message_id: string | null;
 }
 
 type ConfigValue = string | number | null;
@@ -35,6 +38,9 @@ export class GuildConfigRepository {
     private readonly stmtSetAntiCheatWindow;
     private readonly stmtSetMinAccountAge;
     private readonly stmtSetLogChannel;
+    private readonly stmtSetRankingChannel;
+    private readonly stmtSetRankingMessage;
+    private readonly stmtListRankingTargets;
     private readonly stmtDeleteForGuild;
 
     constructor(db: Database) {
@@ -61,6 +67,18 @@ export class GuildConfigRepository {
         this.stmtSetLogChannel = db.prepare<unknown, [string | null, string]>(
             "UPDATE GuildConfig SET log_channel_id = ?, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE guildId = ?",
         );
+        this.stmtSetRankingChannel = db.prepare<unknown, [string | null, string]>(
+            "UPDATE GuildConfig SET ranking_channel_id = ?, ranking_message_id = NULL, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE guildId = ?",
+        );
+        this.stmtSetRankingMessage = db.prepare<unknown, [string | null, string]>(
+            "UPDATE GuildConfig SET ranking_message_id = ?, updatedAt = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE guildId = ?",
+        );
+        this.stmtListRankingTargets = db.query<
+            { guildId: string; ranking_channel_id: string; ranking_message_id: string | null },
+            []
+        >(
+            'SELECT guildId, ranking_channel_id, ranking_message_id FROM GuildConfig WHERE ranking_channel_id IS NOT NULL',
+        );
         this.stmtDeleteForGuild = db.prepare<unknown, [string]>('DELETE FROM GuildConfig WHERE guildId = ?');
     }
 
@@ -84,6 +102,8 @@ export class GuildConfigRepository {
             anti_cheat_window_days: row?.anti_cheat_window_days ?? env.ANTI_CHEAT_WINDOW_DAYS,
             min_account_age_days: row?.min_account_age_days ?? env.MIN_ACCOUNT_AGE_DAYS,
             log_channel_id: row?.log_channel_id ?? null,
+            ranking_channel_id: row?.ranking_channel_id ?? null,
+            ranking_message_id: row?.ranking_message_id ?? null,
         };
     }
 
@@ -97,6 +117,14 @@ export class GuildConfigRepository {
     reset(guildId: string, key: ConfigKey): void {
         this.stmtUpsertEmpty.run(guildId);
         this.dispatchSet(guildId, key, null);
+    }
+
+    listRankingTargets(): Array<{ guildId: string; ranking_channel_id: string; ranking_message_id: string | null }> {
+        return this.stmtListRankingTargets.all();
+    }
+
+    setRankingMessageId(guildId: string, messageId: string | null): void {
+        this.stmtSetRankingMessage.run(messageId, guildId);
     }
 
     deleteForGuild(guildId: string): void {
@@ -125,6 +153,9 @@ export class GuildConfigRepository {
                 return;
             case 'log_channel_id':
                 this.stmtSetLogChannel.run(value as string | null, guildId);
+                return;
+            case 'ranking_channel_id':
+                this.stmtSetRankingChannel.run(value as string | null, guildId);
                 return;
         }
     }

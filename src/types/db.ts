@@ -33,6 +33,8 @@ export interface GuildConfigRow {
     anti_cheat_window_days: number | null;
     min_account_age_days: number | null;
     log_channel_id: string | null;
+    ranking_channel_id: string | null;
+    ranking_message_id: string | null;
     createdAt: string;
     updatedAt: string;
 }

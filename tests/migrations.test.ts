@@ -70,6 +70,7 @@ describe('migrations', () => {
             '008_app_settings.sql',
             '009_locale_pl.sql',
             '010_events.sql',
+            '011_ranking_channel.sql',
         ]);
     });
 
