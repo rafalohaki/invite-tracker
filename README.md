@@ -162,7 +162,7 @@ The bot logs `[Events] Scheduler armed` after login. Failed role grants are visi
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (202 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (207 tests, in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit
