@@ -41,13 +41,24 @@ const rest = new REST().setToken(env.DISCORD_TOKEN);
 
 async function main() {
     try {
-        const route = env.TEST_GUILD_ID
-            ? Routes.applicationGuildCommands(env.CLIENT_ID, env.TEST_GUILD_ID)
-            : Routes.applicationCommands(env.CLIENT_ID);
-        const scope = env.TEST_GUILD_ID ? `guild ${env.TEST_GUILD_ID}` : 'GLOBAL';
-        logInfo(`[Deploy] Refreshing ${payload.length} commands (${scope})…`);
-        const result = (await rest.put(route, { body: payload })) as unknown[];
-        logInfo(`[Deploy] Discord acknowledged ${result.length} commands (${scope}).`);
+        if (env.TEST_GUILD_ID) {
+            const route = Routes.applicationGuildCommands(env.CLIENT_ID, env.TEST_GUILD_ID);
+            logInfo(`[Deploy] Refreshing ${payload.length} commands (guild ${env.TEST_GUILD_ID})…`);
+            const result = (await rest.put(route, { body: payload })) as unknown[];
+            logInfo(`[Deploy] Discord acknowledged ${result.length} commands (guild ${env.TEST_GUILD_ID}).`);
+            return;
+        }
+
+        // Guild-scoped copies update immediately; global stays for future guilds.
+        const guilds = (await rest.get(Routes.userGuilds())) as Array<{ id: string; name?: string }>;
+        for (const guild of guilds) {
+            const route = Routes.applicationGuildCommands(env.CLIENT_ID, guild.id);
+            const result = (await rest.put(route, { body: payload })) as unknown[];
+            logInfo(`[Deploy] Guild ${guild.id} acknowledged ${result.length} commands.`);
+        }
+        logInfo(`[Deploy] Refreshing ${payload.length} commands (GLOBAL)…`);
+        const result = (await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: payload })) as unknown[];
+        logInfo(`[Deploy] Discord acknowledged ${result.length} commands (GLOBAL).`);
     } catch (err) {
         logError('[Deploy] Failed to deploy commands:', err);
         process.exitCode = 1;
