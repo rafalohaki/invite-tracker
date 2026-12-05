@@ -41,6 +41,13 @@ describe('translator', () => {
         expect(out).toContain('Krzysiek');
     });
 
+    it('has panel command translations in both locales', () => {
+        expect(t('panel.message', { url: 'http://x' }, 'en')).toContain('http://x');
+        expect(t('panel.message', { url: 'http://x' }, 'pl')).toContain('http://x');
+        expect(t('panel.open_button', {}, 'en')).not.toContain('MISSING_TRANSLATION');
+        expect(t('panel.open_button', {}, 'pl')).not.toContain('MISSING_TRANSLATION');
+    });
+
     it('serves Polish for the first-class pl locale', () => {
         const out = t('invite.embed_title', { username: 'Krzysiek' }, 'pl');
         expect(out).toContain('Link Zaproszenia');

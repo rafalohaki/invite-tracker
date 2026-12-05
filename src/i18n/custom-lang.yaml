@@ -5,6 +5,11 @@
 #   'custom': Uses the 'custom' section, falling back to 'en' if a key is missing in 'custom'.
 
 en: # Default English strings (MUST be present)
+  ## Panel
+  panel:
+    message: "🛠️ Panel Invite Trackera: {url}"
+    open_button: "Otwórz panel"
+
   ## Events
   events:
     started: "🎉 Event **{name}** started! Ends {endsAt}."
@@ -109,6 +114,11 @@ en: # Default English strings (MUST be present)
     activity_text: "/invite | /leaderboard" # <-- CORRECTLY NESTED KEY
 
 custom: # Add your custom language translations here
+  ## Panel
+  panel:
+    message: "🛠️ Panel Invite Trackera: {url}"
+    open_button: "Otwórz panel"
+
   ## Events
   events:
     started: "🎉 Event **{name}** wystartował! Koniec {endsAt}."
