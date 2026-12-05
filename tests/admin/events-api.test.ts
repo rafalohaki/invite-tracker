@@ -126,7 +126,7 @@ describe('admin event API', () => {
 
         const board = await app.fetch(authed(`http://localhost/api/guilds/${G}/events/${data.event.id}/leaderboard`));
         const body = (await board.json()) as { entries: Array<{ rank: number; userId: string; score: number }> };
-        expect(body.entries).toEqual([{ rank: 1, userId: ROLE, score: 7 }]);
+        expect(body.entries[0]).toMatchObject({ rank: 1, userId: ROLE, score: 7 });
     });
 
     test('rejects series patch that breaks reward criteria', async () => {

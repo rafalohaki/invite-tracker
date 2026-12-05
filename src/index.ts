@@ -29,6 +29,7 @@ const adminPort = Number.isInteger(adminPortRaw) && adminPortRaw > 0 && adminPor
 const adminHost = process.env['ADMIN_HOST'] ?? '127.0.0.1';
 const adminDbPath = process.env['DATABASE_PATH'] ?? './invites.db';
 const shouldStartAdmin = Boolean(adminToken);
+const client = createClient();
 let adminHandle: { stop(): void } | undefined;
 
 if (shouldStartAdmin && adminToken) {
@@ -39,6 +40,7 @@ if (shouldStartAdmin && adminToken) {
             host: adminHost,
             dbPath: adminDbPath,
             token: adminToken,
+            client,
         });
     } catch (err) {
         logError('[Config] Admin panel failed to start; continuing bot only:', err);
@@ -68,7 +70,6 @@ loadTranslations();
 const db = createDb(env.DATABASE_PATH);
 const ctx: AppContext = { db, repos: createRepositories(db) };
 
-const client = createClient();
 for (const command of buildCommands(ctx)) {
     client.commands.set(command.data.name, command);
 }

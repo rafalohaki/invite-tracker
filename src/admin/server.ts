@@ -11,6 +11,7 @@ import { createRepositories } from '@/db/repositories/index.ts';
 import { getEventRanking } from '@/services/event-ranking.ts';
 import { prepareEventAwards } from '@/services/event-rewards.ts';
 import type { EventSeriesRow } from '@/types/db.ts';
+import type { AppClient } from '@/types/discord.ts';
 import { toCsv } from '@/utils/csv.ts';
 import { nextMonthlyStartUtc } from '@/utils/time.ts';
 
@@ -39,6 +40,7 @@ const BOOTSTRAP_JS = new URL('../../node_modules/bootstrap/dist/js/bootstrap.bun
 
 export interface AdminAppOptions {
     token?: string;
+    client?: AppClient;
     clientIp?: (req: Request) => string;
 }
 
@@ -469,6 +471,52 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
     const loginAttempts = new Map<string, number[]>();
     const bearerFailures = new Map<string, number[]>();
     const clientIp = options.clientIp ?? ((req: Request) => getClientIp(req));
+    const userNameCache = new Map<string, { name: string; username: string; expires: number }>();
+
+    async function resolveUserNames(
+        guildId: string,
+        ids: string[],
+    ): Promise<Map<string, { name: string; username: string }>> {
+        const result = new Map<string, { name: string; username: string }>();
+        const client = options.client;
+        if (!client?.isReady()) return result;
+        const unique = [...new Set(ids.filter((id) => /^\d{17,20}$/.test(id)))].slice(0, 200);
+        const missing: string[] = [];
+        const now = Date.now();
+        for (const id of unique) {
+            const cached = userNameCache.get(`${guildId}:${id}`);
+            if (cached && cached.expires > now) {
+                result.set(id, { name: cached.name, username: cached.username });
+            } else {
+                missing.push(id);
+            }
+        }
+        if (!missing.length) return result;
+
+        const guild = client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId).catch(() => null));
+        if (guild) {
+            const members = await guild.members.fetch({ user: missing.slice(0, 100) }).catch(() => null);
+            if (members) {
+                for (const [id, member] of members) {
+                    const name = member.nickname || member.user.globalName || member.user.username;
+                    const username = member.user.username;
+                    result.set(id, { name, username });
+                    userNameCache.set(`${guildId}:${id}`, { name, username, expires: now + 5 * 60_000 });
+                }
+            }
+        }
+
+        const unresolved = missing.filter((id) => !result.has(id)).slice(0, 25);
+        for (const id of unresolved) {
+            const user = await client.users.fetch(id).catch(() => null);
+            if (!user) continue;
+            const name = user.globalName || user.username;
+            const username = user.username;
+            result.set(id, { name, username });
+            userNameCache.set(`${guildId}:${id}`, { name, username, expires: now + 5 * 60_000 });
+        }
+        return result;
+    }
 
     function pruneMap(bucket: Map<string, number[]>, now: number): void {
         for (const [k, v] of bucket) {
@@ -635,10 +683,36 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             switch (detailMatch[2]) {
                 case 'overview':
                     return json(guildOverview(db, guildId));
-                case 'invites':
-                    return json({ guildId, inviters: topInviters(db, guildId, limit) });
-                case 'joins':
-                    return json({ guildId, joins: recentJoins(db, guildId, limit) });
+                case 'invites': {
+                    const inviters = topInviters(db, guildId, limit);
+                    const names = await resolveUserNames(
+                        guildId,
+                        inviters.map((row) => row.userId),
+                    );
+                    return json({
+                        guildId,
+                        inviters: inviters.map((row) => ({
+                            ...row,
+                            displayName: names.get(row.userId)?.name ?? null,
+                            username: names.get(row.userId)?.username ?? null,
+                        })),
+                    });
+                }
+                case 'joins': {
+                    const joins = recentJoins(db, guildId, limit);
+                    const names = await resolveUserNames(
+                        guildId,
+                        joins.flatMap((row) => [row.inviteeId, row.inviterId]),
+                    );
+                    return json({
+                        guildId,
+                        joins: joins.map((row) => ({
+                            ...row,
+                            inviteeName: names.get(row.inviteeId)?.name ?? null,
+                            inviterName: names.get(row.inviterId)?.name ?? null,
+                        })),
+                    });
+                }
                 case 'labels':
                     return json({ guildId, labels: inviteLabels(db, guildId) });
                 case 'role-rewards':
@@ -789,12 +863,21 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             if (action === 'leaderboard' && req.method === 'GET') {
                 const ranking = getEventRanking(repos.events, guildId, eventId);
                 if (!ranking) return json({ error: 'not found' }, 404);
+                const names = await resolveUserNames(
+                    guildId,
+                    ranking.entries.map((entry) => entry.userId),
+                );
+                const withNames = (entry: { userId: string; rank: number; score: number }) => ({
+                    ...entry,
+                    displayName: names.get(entry.userId)?.name ?? null,
+                    username: names.get(entry.userId)?.username ?? null,
+                });
                 return json({
                     eventId,
                     type: event.type,
                     generatedAt: new Date().toISOString(),
-                    entries: ranking.entries,
-                    qualifiers: ranking.qualifiers,
+                    entries: ranking.entries.map(withNames),
+                    qualifiers: ranking.qualifiers.map(withNames),
                 });
             }
 
@@ -804,10 +887,18 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                     return json({ error: 'invalid award status' }, 400);
                 }
                 const awards = repos.events.listAwards(guildId, eventId, statusRaw ? (statusRaw as never) : undefined);
+                const names = await resolveUserNames(
+                    guildId,
+                    awards.map((award) => award.userId),
+                );
                 return json({
                     eventId,
                     counts: repos.events.countAwardsByStatus(guildId, eventId),
-                    awards,
+                    awards: awards.map((award) => ({
+                        ...award,
+                        displayName: names.get(award.userId)?.name ?? null,
+                        username: names.get(award.userId)?.username ?? null,
+                    })),
                 });
             }
 
@@ -1686,7 +1777,11 @@ function tableCard(title, headers, rows) {
     const tbody = el('tbody');
     rows.forEach((row) => {
       const tr = el('tr');
-      row.forEach((cell) => tr.appendChild(el('td', '', cell)));
+      row.forEach((cell) => {
+        const td = el('td');
+        if (cell instanceof Node) td.appendChild(cell); else td.textContent = cell == null ? '—' : String(cell);
+        tr.appendChild(td);
+      });
       tbody.appendChild(tr);
     });
     table.appendChild(tbody); wrap.appendChild(table); body.appendChild(wrap);
@@ -1778,9 +1873,9 @@ function renderGuildData(data) {
   const statuses = (data.overview.statuses || []).map((s) => s.status + ': ' + s.c);
   if (statuses.length) container.appendChild(el('div', 'text-body-secondary small', statuses.join(' · ')));
   container.appendChild(tableCard('Najwięcej zaproszeń', ['Użytkownik', 'Kod', 'Dołączenia', 'Zatwierdzone', 'Bonus'],
-    (data.invites.inviters || []).map((r) => [r.userId, r.inviteCode, r.joins, r.validated, r.bonus])));
+    (data.invites.inviters || []).map((r) => [userCell(r.userId, r.displayName), r.inviteCode, r.joins, r.validated, r.bonus])));
   container.appendChild(tableCard('Ostatnie dołączenia', ['Dołączył', 'Zaproszony', 'Zapraszający', 'Kod', 'Status', 'Zatwierdzono', 'Opuścił'],
-    (data.joins.joins || []).map((r) => [formatTime(r.joinTimestamp), r.inviteeId, r.inviterId, r.inviteCodeUsed, r.status, formatTime(r.validationTimestamp), formatTime(r.leaveTimestamp)])));
+    (data.joins.joins || []).map((r) => [formatTime(r.joinTimestamp), userCell(r.inviteeId, r.inviteeName), userCell(r.inviterId, r.inviterName), r.inviteCodeUsed, r.status, formatTime(r.validationTimestamp), formatTime(r.leaveTimestamp)])));
   container.appendChild(tableCard('Etykiety zaproszeń', ['Kod', 'Etykieta', 'Rola automatyczna', 'Zaktualizowano'],
     (data.labels.labels || []).map((r) => [r.inviteCode, r.label, r.autoRoleId || '—', formatTime(r.updatedAt)])));
   container.appendChild(tableCard('Nagrody za role', ['Próg', 'ID roli', 'Utworzono'],
@@ -2071,6 +2166,12 @@ function eventReward(ev) {
   if (ev.rewardBonusInvites) parts.push('+' + ev.rewardBonusInvites + ' bonus');
   return parts.join(' + ') || '—';
 }
+function userCell(userId, displayName) {
+  const box = el('div');
+  if (displayName) box.appendChild(el('div', 'fw-semibold', displayName));
+  box.appendChild(el('div', 'small text-body-secondary font-monospace', userId));
+  return box;
+}
 function eventTable(headers, rows) {
   const wrap = el('div', 'table-responsive');
   const table = el('table', 'table table-sm table-striped table-hover align-middle mb-0');
@@ -2338,12 +2439,12 @@ async function loadEventDetail(id) {
     const [board, awards] = await Promise.all([api(base + '/leaderboard'), api(base + '/awards')]);
     clear(rankingBox); rankingBox.id = 'eventRankingPane';
     if (!board.entries.length) rankingBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak wpisów.'));
-    else rankingBox.appendChild(eventTable(['#', 'Użytkownik', 'Wynik', 'Kwalifikacja'], board.entries.map((entry) => [entry.rank, entry.userId, entry.score, board.qualifiers.some((q) => q.userId === entry.userId) ? 'kwalifikuje się' : '—'])));
+    else rankingBox.appendChild(eventTable(['#', 'Użytkownik', 'Wynik', 'Kwalifikacja'], board.entries.map((entry) => [entry.rank, userCell(entry.userId, entry.displayName), entry.score, board.qualifiers.some((q) => q.userId === entry.userId) ? 'kwalifikuje się' : '—'])));
     clear(awardsBox); awardsBox.id = 'eventAwardsPane';
     const counts = awards.counts || {};
     awardsBox.appendChild(el('div', 'small text-body-secondary mb-2', 'Oczekuje: ' + (counts.pending || 0) + ' · Przyznano: ' + (counts.granted || 0) + ' · Błędy: ' + (counts.failed || 0) + ' · Cofnięto: ' + (counts.revoked || 0)));
     if (!awards.awards.length) awardsBox.appendChild(el('p', 'text-body-secondary mb-0', 'Brak nagród.'));
-    else awardsBox.appendChild(eventTable(['Użytkownik', 'Typ', 'Wartość', 'Status', 'Powód'], awards.awards.map((award) => [award.userId, award.awardType === 'role' ? 'Rola' : 'Bonus', award.roleId || award.amount || '—', AWARD_STATUS[award.status] ? AWARD_STATUS[award.status][0] : award.status, award.reason || '—'])));
+    else awardsBox.appendChild(eventTable(['Użytkownik', 'Typ', 'Wartość', 'Status', 'Powód'], awards.awards.map((award) => [userCell(award.userId, award.displayName), award.awardType === 'role' ? 'Rola' : 'Bonus', award.roleId || award.amount || '—', AWARD_STATUS[award.status] ? AWARD_STATUS[award.status][0] : award.status, award.reason || '—'])));
   } catch (err) { rankingBox.appendChild(el('p', 'text-danger', issuesText(err.data) || err.message)); }
 }
 document.getElementById('eventNew').onclick = () => openEventDialog(null, 'create');
@@ -2553,6 +2654,7 @@ export interface AdminServerOptions {
     host?: string;
     token?: string;
     dbPath?: string;
+    client?: AppClient;
 }
 
 export interface AdminServerHandle {
@@ -2591,6 +2693,7 @@ export function startAdminServer(options: AdminServerOptions = {}): AdminServerH
     let server: ReturnType<typeof Bun.serve> | undefined;
     const app = createAdminApp(db, {
         ...(token ? { token } : {}),
+        ...(options.client ? { client: options.client } : {}),
         clientIp: (req) => server?.requestIP(req)?.address ?? 'local',
     });
     server = Bun.serve({ port, hostname: host, fetch: app.fetch, maxRequestBodySize: 1_000_000 });
