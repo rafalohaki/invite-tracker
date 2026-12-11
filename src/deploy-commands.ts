@@ -25,10 +25,13 @@ bootstrapDb.close();
 if (
     !process.env['DISCORD_TOKEN'] ||
     process.env['DISCORD_TOKEN'] === 'deploy-placeholder' ||
-    !process.env['CLIENT_ID']
+    !process.env['CLIENT_ID'] ||
+    process.env['CLIENT_ID'] === '000000000000000000'
 ) {
+    // Exit nonzero: nothing was deployed, so reporting success would mask
+    // stale/duplicate registrations behind a green deploy.
     console.warn('[Deploy] Skipping slash-command deploy: DISCORD_TOKEN/CLIENT_ID not configured.');
-    process.exit(0);
+    process.exit(1);
 }
 
 // We only need command metadata to deploy, not a live DB. But buildCommands(ctx) wants ctx,

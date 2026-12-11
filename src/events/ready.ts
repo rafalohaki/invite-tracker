@@ -1,4 +1,5 @@
 import { ActivityType, Events } from 'discord.js';
+import { guildCommandPayload, registerGuildCommands } from '@/events/guild-create.ts';
 import { t } from '@/i18n/translator.ts';
 import { startEventScheduler } from '@/services/event-scheduler.ts';
 import { cacheGuildInvites } from '@/services/invite-cache.ts';
@@ -36,6 +37,21 @@ export function registerReady(client: AppClient, ctx: AppContext, handles: Ready
                 await new Promise((r) => setTimeout(r, 300));
             }
             logInfo(`[Ready] Initial caching done: ${ok} ok, ${failed} failed/no-perm.`);
+
+            // Reconcile guild-scoped commands for every guild present at ready.
+            // Initial guilds never emit GuildCreate, and a guild joined while the
+            // bot was offline (or a failed pre-boot deploy) would otherwise have
+            // no commands until the next successful deploy. Bulk PUT is idempotent.
+            logInfo('[Ready] Reconciling guild commands…');
+            const payload = guildCommandPayload(ctx);
+            let registered = 0;
+            let regFailed = 0;
+            for (const guild of readyClient.guilds.cache.values()) {
+                if (await registerGuildCommands(client, payload, guild)) registered++;
+                else regFailed++;
+                await new Promise((r) => setTimeout(r, 300));
+            }
+            logInfo(`[Ready] Command reconciliation done: ${registered} ok, ${regFailed} failed.`);
 
             const scheduler = startValidationScheduler(client, ctx);
             handles.cancelValidation = () => scheduler.cancel();
