@@ -15,7 +15,7 @@ import { env } from '@/config/env.ts';
 import { createDb } from '@/db/client.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
 import type { AppContext } from '@/types/discord.ts';
-import { logError, logInfo } from '@/utils/logger.ts';
+import { logError, logInfo, logWarn } from '@/utils/logger.ts';
 
 if (!process.env['DISCORD_TOKEN']) process.env['DISCORD_TOKEN'] = 'deploy-placeholder';
 if (!process.env['CLIENT_ID']) process.env['CLIENT_ID'] = '000000000000000000';
@@ -45,6 +45,9 @@ const rest = new REST().setToken(env.DISCORD_TOKEN);
 async function main() {
     try {
         if (env.TEST_GUILD_ID) {
+            logWarn(
+                `[Deploy] TEST_GUILD_ID is set: deploying only to guild ${env.TEST_GUILD_ID}; other guilds and global registrations are left untouched.`,
+            );
             const route = Routes.applicationGuildCommands(env.CLIENT_ID, env.TEST_GUILD_ID);
             logInfo(`[Deploy] Refreshing ${payload.length} commands (guild ${env.TEST_GUILD_ID})…`);
             const result = (await rest.put(route, { body: payload })) as unknown[];
@@ -52,9 +55,9 @@ async function main() {
             return;
         }
 
-        // Guild-scoped copies update immediately; global stays for future guilds.
-        // Each scope is attempted independently: one guild failing must not abort
-        // the remaining guilds or the global overwrite.
+        // Guild-scoped copies update immediately and are the only registrations
+        // (new guilds get theirs from the GuildCreate handler). Each guild is
+        // attempted independently: one failure must not abort the remaining guilds.
         const guilds = (await rest.get(Routes.userGuilds())) as Array<{ id: string; name?: string }>;
         const failedScopes: string[] = [];
         for (const guild of guilds) {
@@ -69,13 +72,19 @@ async function main() {
         }
         // Clear any global registrations: guild-scoped copies above are the only
         // ones clients should see (having both duplicates every command in-client).
-        logInfo('[Deploy] Clearing GLOBAL command registrations…');
-        try {
-            await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: [] });
-            logInfo('[Deploy] GLOBAL commands cleared.');
-        } catch (err) {
-            failedScopes.push('GLOBAL');
-            logError('[Deploy] Clearing global commands failed:', err);
+        // Only when every guild succeeded — otherwise the global copies are the
+        // fallback keeping commands usable in the failed guilds until re-deploy.
+        if (failedScopes.length === 0) {
+            logInfo('[Deploy] Clearing GLOBAL command registrations…');
+            try {
+                await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: [] });
+                logInfo('[Deploy] GLOBAL commands cleared.');
+            } catch (err) {
+                failedScopes.push('GLOBAL');
+                logError('[Deploy] Clearing global commands failed:', err);
+            }
+        } else {
+            logWarn('[Deploy] Skipping GLOBAL clear: some guild registrations failed (global copies remain as fallback).');
         }
         if (failedScopes.length > 0) {
             logError(`[Deploy] ${failedScopes.length} scope(s) failed: ${failedScopes.join(', ')}`);
