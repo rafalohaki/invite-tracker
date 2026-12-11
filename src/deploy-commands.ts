@@ -84,7 +84,9 @@ async function main() {
                 logError('[Deploy] Clearing global commands failed:', err);
             }
         } else {
-            logWarn('[Deploy] Skipping GLOBAL clear: some guild registrations failed (global copies remain as fallback).');
+            logWarn(
+                '[Deploy] Skipping GLOBAL clear: some guild registrations failed (global copies remain as fallback).',
+            );
         }
         if (failedScopes.length > 0) {
             logError(`[Deploy] ${failedScopes.length} scope(s) failed: ${failedScopes.join(', ')}`);
