@@ -82,11 +82,11 @@ Every guild can override the environment defaults without a redeploy:
 
 | Key | Type | Example |
 |---|---|---|
-| `validation_period_days` | integer 1–365 | `14` |
+| `validation_period_days` | integer 0–365 (`0` = validate on the next tick) | `14` |
 | `welcome_channel_id` | snowflake | `123456789012345678` |
 | `welcome_template` | string ≤ 1000 chars | `Welcome {user}! Invited by {inviter} (#{count}).` |
 | `locale` | `en` \| `custom` | `custom` |
-| `anti_cheat_window_days` | integer 1–365 | `60` |
+| `anti_cheat_window_days` | integer 0–365 (`0` = off) | `60` |
 | `min_account_age_days` | integer 0–365 (`0` = off) | `7` |
 | `log_channel_id` | snowflake | `123456789012345678` |
 
@@ -97,6 +97,18 @@ Every guild can override the environment defaults without a redeploy:
 ```
 
 Template placeholders: `{user}`, `{inviter}`, `{count}`. `@everyone`, `@here`, and role mentions in the template text are stripped by `allowedMentions` at send time — only the invitee and inviter are pinged.
+
+## Native invites
+
+Members do **not** need to run `/invite` for the bot to attribute joins. On every join the bot diffs use counters across **all** guild invites — including invites created by hand in the Discord UI — and credits the join to that invite's creator:
+
+- The used code is resolved from a before/after diff of invite use counts.
+- If exactly one code moved, the join is attributed to that invite's creator (`Invite.inviter`), even when the bot did not create the invite.
+- If several codes moved in the same window, the join is recorded **unattributed** — no inviter credit and no label auto-role (no guessing).
+- Bot-generated invites stay on the tracked-invite path; a bot-created invite is never credited through the native path.
+- Account-age flags — and rejoin checks whenever an inviter is known — are evaluated **before** any label auto-role is granted, so flagged joins never receive perks.
+- Join handling is serialized per guild, so concurrent joins cannot double-credit one use.
+- Fetching invites requires `Manage Guild`; without it joins are recorded unattributed. Vanity invites have no user creator and stay unattributed.
 
 ## Deployment with Docker
 
@@ -126,7 +138,7 @@ bun run admin
 
 When `ADMIN_TOKEN` is set, the bot starts the panel in the same process. Standalone `bun run admin` works too.
 
-- `ADMIN_TOKEN` enables the panel and is required. Login sets an `HttpOnly; SameSite=Strict` cookie; API also accepts `Authorization: Bearer <token>`.
+- `ADMIN_TOKEN` enables the panel and is required (minimum 16 characters, 32+ recommended — the server refuses to start with a shorter token). Login sets an opaque `HttpOnly; SameSite=Strict` session cookie valid for 24 hours; the token itself is never stored in the cookie. `POST /logout` destroys the server-side session. Sessions live in memory, so a panel restart requires logging in again. The API also accepts `Authorization: Bearer <token>`.
 - `ADMIN_ALLOW_INSECURE=1` is a local-development escape hatch only; never use it on a public bind.
 - Global settings are stored in SQLite (`AppSettings`); the bot loads them into `process.env` on boot and they override `.env` for bot keys. Changes apply after a bot restart.
 - `DATABASE_PATH` and `ADMIN_*` stay environment-only to avoid split-brain and panel lockout. Combined mode always uses `DATABASE_PATH`.
@@ -153,7 +165,8 @@ Invite contests, milestones and custom events are managed from the admin panel's
 - Rewards can be a Discord role and/or bonus invites.
 - Monthly series create the next event automatically.
 - A role granted by a series is removed after a full cycle without qualification.
-- `apply-rewards` is idempotent; roles are granted by the bot scheduler (every 5 min).
+- `apply-rewards` is idempotent: it prepares pending awards, and when the panel runs with the bot client attached it grants them immediately. Otherwise the bot scheduler retries pending **and failed** awards every 5 min; failed grants stay visible in the event details until they succeed.
+- Cancelling the latest event of a monthly series stops auto-creation of the next one.
 - Role grants require `Manage Roles` and a role below the bot's highest role.
 
 The bot logs `[Events] Scheduler armed` after login. Failed role grants are visible in the event details.
@@ -162,11 +175,11 @@ The bot logs `[Events] Scheduler armed` after login. Failed role grants are visi
 
 ```bash
 bun run dev        # bun --watch src/index.ts
-bun run test       # bun test (207 tests, in-memory SQLite, zero Discord I/O)
+bun run test       # bun test (in-memory SQLite, zero Discord I/O)
 bun run lint       # Biome v2 (lint + format)
 bun run lint:fix   # auto-fix lint + format
 bun run typecheck  # tsc --noEmit
-bun run audit      # bun audit (currently 0 vulnerabilities)
+bun run audit      # bun audit
 bun run verify     # lint + typecheck + test
 ```
 

@@ -56,6 +56,21 @@ describe('detectRejoin', () => {
         expect(verdict.isSuspicious).toBe(false);
     });
 
+    it('SUSPICIOUS when an unattributed leave sits between an attributed leave and the rejoin', () => {
+        // Laundering attempt: leave via inviterA, rejoin unattributed, leave, then join via inviterB.
+        // The unattributed row must not mask the attributed one.
+        ctx.repos.joinHistory.record('g1', 'u1', 'inviterA', 'A');
+        ctx.repos.joinHistory.markLeft('g1', 'u1');
+        ctx.repos.joinHistory.record('g1', 'u1', null, null);
+        ctx.repos.joinHistory.markLeft('g1', 'u1');
+        const verdict = detectRejoin(ctx, 'g1', 'u1', 'inviterB', 30);
+        expect(verdict.isSuspicious).toBe(true);
+        if (verdict.isSuspicious) {
+            expect(verdict.previousInviterId).toBe('inviterA');
+            expect(verdict.sameInviter).toBe(false);
+        }
+    });
+
     it('not suspicious when window is 0 (anti-cheat disabled)', () => {
         ctx.repos.joinHistory.record('g1', 'u1', 'inviterA', 'A');
         ctx.repos.joinHistory.markLeft('g1', 'u1');

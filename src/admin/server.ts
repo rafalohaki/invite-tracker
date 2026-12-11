@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync } from 'node:fs';
 import { z } from 'zod';
 import { validateEnvSetting } from '@/config/env.ts';
@@ -9,7 +9,7 @@ import type { EventInput, EventPatch, EventSeriesInput, EventSeriesPatch } from 
 import type { ConfigKey } from '@/db/repositories/guild-config.ts';
 import { createRepositories } from '@/db/repositories/index.ts';
 import { getEventRanking } from '@/services/event-ranking.ts';
-import { prepareEventAwards } from '@/services/event-rewards.ts';
+import { applyEventAwards, prepareEventAwards } from '@/services/event-rewards.ts';
 import { updateGuildRanking } from '@/services/ranking-channel.ts';
 import type { EventSeriesRow } from '@/types/db.ts';
 import type { AppClient } from '@/types/discord.ts';
@@ -43,6 +43,7 @@ export interface AdminAppOptions {
     token?: string;
     client?: AppClient;
     clientIp?: (req: Request) => string;
+    allowInsecure?: boolean;
 }
 
 const ConfigUpdateSchema = z
@@ -70,12 +71,36 @@ const ConfigUpdateSchema = z
     })
     .strict();
 
+const SECURITY_CSP =
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+function securityHeaders(): Record<string, string> {
+    return {
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'content-security-policy': SECURITY_CSP,
+    };
+}
+
+function htmlPageResponse(body: string, status = 200, extra: Record<string, string> = {}): Response {
+    return new Response(body, {
+        status,
+        headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            ...securityHeaders(),
+            ...extra,
+        },
+    });
+}
+
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
     return new Response(JSON.stringify(data), {
         status,
         headers: {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
+            ...securityHeaders(),
             ...extraHeaders,
         },
     });
@@ -159,14 +184,6 @@ function getCookie(req: Request, name: string): string | null {
         }
     }
     return null;
-}
-
-function checkAuth(req: Request, token: string | undefined): boolean {
-    if (!token) return true;
-    const header = req.headers.get('authorization') ?? '';
-    if (header.startsWith('Bearer ') && safeEqual(header.slice(7), token)) return true;
-    const cookie = getCookie(req, 'admin_session');
-    return cookie !== null && safeEqual(cookie, token);
 }
 
 function readGuildConfig(db: Database, guildId: string) {
@@ -265,6 +282,7 @@ function csvResponse(filename: string, csv: string): Response {
             'content-type': 'text/csv; charset=utf-8',
             'content-disposition': `attachment; filename="${filename}"`,
             'cache-control': 'no-store',
+            ...securityHeaders(),
         },
     });
 }
@@ -322,22 +340,35 @@ function topInviters(db: Database, guildId: string, limit: number) {
     return db
         .query<
             { userId: string; inviteCode: string; joins: number; validated: number; bonus: number },
-            [string, number]
+            [string, string, string, string, string, string, number]
         >(
-            `SELECT ui.userId,
-                    ui.inviteCode,
-                    COUNT(tj.id) AS joins,
-                    SUM(CASE WHEN tj.status = 'validated' THEN 1 ELSE 0 END) AS validated,
-                    COALESCE(bi.amount, 0) AS bonus
-             FROM UserInvites ui
-             LEFT JOIN TrackedJoins tj ON tj.guildId = ui.guildId AND tj.inviterId = ui.userId
-             LEFT JOIN BonusInvites bi ON bi.guildId = ui.guildId AND bi.userId = ui.userId
-             WHERE ui.guildId = ?
-             GROUP BY ui.userId, ui.inviteCode, bi.amount
-             ORDER BY joins DESC, validated DESC, ui.userId ASC
+            `SELECT u.userId,
+                    COALESCE(ui.inviteCode, '') AS inviteCode,
+                    COALESCE(j.joins, 0) AS joins,
+                    COALESCE(j.validated, 0) AS validated,
+                    COALESCE(b.amount, 0) AS bonus
+             FROM (
+                 SELECT userId FROM UserInvites WHERE guildId = ?
+                 UNION SELECT userId FROM BonusInvites WHERE guildId = ? AND amount <> 0
+                 UNION SELECT inviterId FROM TrackedJoins WHERE guildId = ?
+             ) u
+             LEFT JOIN UserInvites ui ON ui.guildId = ? AND ui.userId = u.userId
+             LEFT JOIN (
+                 SELECT inviterId AS userId,
+                        COUNT(*) AS joins,
+                        SUM(CASE WHEN status = 'validated' THEN 1 ELSE 0 END) AS validated
+                 FROM TrackedJoins
+                 WHERE guildId = ?
+                 GROUP BY inviterId
+             ) j ON j.userId = u.userId
+             LEFT JOIN BonusInvites b ON b.guildId = ? AND b.userId = u.userId
+             WHERE COALESCE(j.validated, 0) + COALESCE(b.amount, 0) > 0
+             ORDER BY COALESCE(j.validated, 0) + COALESCE(b.amount, 0) DESC,
+                      COALESCE(j.validated, 0) DESC,
+                      u.userId ASC
              LIMIT ?`,
         )
-        .all(guildId, limit);
+        .all(guildId, guildId, guildId, guildId, guildId, guildId, limit);
 }
 
 function recentJoins(db: Database, guildId: string, limit: number) {
@@ -359,7 +390,7 @@ function recentJoins(db: Database, guildId: string, limit: number) {
                     validationTimestamp, leaveTimestamp
              FROM TrackedJoins
              WHERE guildId = ?
-             ORDER BY joinTimestamp DESC
+             ORDER BY joinTimestamp DESC, id DESC
              LIMIT ?`,
         )
         .all(guildId, limit);
@@ -408,7 +439,7 @@ const EventCreateSchema = z
         }
         const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
         const hasCriteria = value.threshold != null || value.topN != null;
-        if (hasReward && !hasCriteria) {
+        if (value.type !== 'custom' && hasReward && !hasCriteria) {
             ctx.addIssue({
                 code: 'custom',
                 path: ['threshold'],
@@ -461,7 +492,7 @@ const SeriesCreateSchema = z
         }
         const hasReward = value.rewardRoleId != null || (value.rewardBonusInvites ?? 0) > 0;
         const hasCriteria = value.threshold != null || value.topN != null;
-        if (hasReward && !hasCriteria) {
+        if (value.type !== 'custom' && hasReward && !hasCriteria) {
             ctx.addIssue({
                 code: 'custom',
                 path: ['threshold'],
@@ -475,8 +506,56 @@ const SeriesPatchSchema = z
     .strict()
     .refine((value) => Object.keys(value).length > 0, 'empty patch');
 
-export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
+export interface AdminApp {
+    fetch(req: Request): Promise<Response>;
+}
+
+export function createAdminApp(db: Database, options: AdminAppOptions = {}): AdminApp {
+    if (!options.token && !options.allowInsecure) {
+        throw new Error('createAdminApp requires a token (or allowInsecure: true for local development only)');
+    }
     const repos = createRepositories(db);
+    // Sessions live in memory only. A restart drops every session, so the operator
+    // must log in again; the cookie never contains ADMIN_TOKEN itself.
+    const sessions = new Map<string, number>();
+    const sessionTtlMs = 24 * 60 * 60 * 1000;
+    const sessionKey = (id: string): string => createHash('sha256').update(id, 'utf8').digest('hex');
+
+    function purgeExpiredSessions(now = Date.now()): void {
+        for (const [key, expiresAt] of sessions) {
+            if (expiresAt <= now) sessions.delete(key);
+        }
+    }
+
+    function createSession(): string {
+        const id = randomUUID();
+        sessions.set(sessionKey(id), Date.now() + sessionTtlMs);
+        if (sessions.size > 500) purgeExpiredSessions();
+        return id;
+    }
+
+    function hasValidSession(id: string | null): boolean {
+        if (!id) return false;
+        const key = sessionKey(id);
+        const expiresAt = sessions.get(key);
+        if (expiresAt === undefined) return false;
+        if (expiresAt <= Date.now()) {
+            sessions.delete(key);
+            return false;
+        }
+        return true;
+    }
+
+    function destroySession(id: string | null): void {
+        if (id) sessions.delete(sessionKey(id));
+    }
+
+    function checkAuth(req: Request): boolean {
+        if (!options.token) return true;
+        const header = req.headers.get('authorization') ?? '';
+        if (header.startsWith('Bearer ') && safeEqual(header.slice(7), options.token)) return true;
+        return hasValidSession(getCookie(req, 'admin_session'));
+    }
     const loginAttempts = new Map<string, number[]>();
     const bearerFailures = new Map<string, number[]>();
     const clientIp = options.clientIp ?? ((req: Request) => getClientIp(req));
@@ -577,7 +656,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 return json({ error: 'invalid content type' }, 415);
             }
         }
-        if (!checkAuth(req, options.token)) {
+        if (!checkAuth(req)) {
             if (options.token) {
                 const authHeader = req.headers.get('authorization') ?? '';
                 const cookie = getCookie(req, 'admin_session');
@@ -811,7 +890,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
             }
             const hasReward = merged.rewardRoleId != null || (merged.rewardBonusInvites ?? 0) > 0;
             const hasCriteria = merged.threshold != null || merged.topN != null;
-            if (hasReward && !hasCriteria) {
+            if (merged.type !== 'custom' && hasReward && !hasCriteria) {
                 return json(
                     { error: 'validation', message: 'threshold or topN is required when rewards are configured' },
                     400,
@@ -840,13 +919,17 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 if (typeRaw && !EventTypeSchema.safeParse(typeRaw).success) {
                     return json({ error: 'invalid type' }, 400);
                 }
-                return json({
-                    guildId,
-                    events: repos.events.listEvents(guildId, {
-                        status: (statusRaw as never) ?? undefined,
-                        type: (typeRaw as never) ?? undefined,
-                    }),
+                const limitRaw = Number(url.searchParams.get('limit') ?? 100);
+                const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 200) : 100;
+                const offsetRaw = Number(url.searchParams.get('offset') ?? 0);
+                const offset = Number.isFinite(offsetRaw) ? Math.max(Math.trunc(offsetRaw), 0) : 0;
+                const events = repos.events.listEvents(guildId, {
+                    status: (statusRaw as never) ?? undefined,
+                    type: (typeRaw as never) ?? undefined,
+                    limit,
+                    offset,
                 });
+                return json({ guildId, events, limit, offset, hasMore: events.length === limit });
             }
             const body = await parseJsonBody(req);
             if (body instanceof Response) return body;
@@ -939,10 +1022,14 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 if (event.status !== 'ended') return json({ error: 'event not ended' }, 409);
                 const retried = repos.events.resetFailedAwards(guildId, eventId);
                 const prepared = prepareEventAwards(repos.events, guildId, eventId);
+                const granted = options.client
+                    ? await applyEventAwards(options.client, { db, repos }, guildId, eventId)
+                    : null;
                 return json({
                     eventId,
                     prepared,
                     retried,
+                    granted,
                     awards: repos.events.listAwards(guildId, eventId),
                     counts: repos.events.countAwardsByStatus(guildId, eventId),
                 });
@@ -1029,7 +1116,7 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 }
                 const hasReward = merged.rewardRoleId != null || (merged.rewardBonusInvites ?? 0) > 0;
                 const hasCriteria = merged.threshold != null || merged.topN != null;
-                if (hasReward && !hasCriteria) {
+                if (merged.type !== 'custom' && hasReward && !hasCriteria) {
                     return json(
                         { error: 'validation', message: 'threshold or topN is required when rewards are configured' },
                         400,
@@ -1308,16 +1395,26 @@ export function createAdminApp(db: Database, options: AdminAppOptions = {}) {
                 });
                 applyConfig();
                 const savedConfig = readGuildConfig(db, guildId);
-                if (options.client && savedConfig.ranking_channel_id) {
-                    await updateGuildRanking(
-                        options.client,
-                        { db, repos },
-                        guildId,
-                        savedConfig.ranking_channel_id,
-                        savedConfig.ranking_message_id ?? null,
-                    );
+                let rankingWarning: string | null = null;
+                if (savedConfig.ranking_channel_id) {
+                    if (!options.client) {
+                        rankingWarning =
+                            'Bot nie jest podłączony: ranking kanału zostanie utworzony po restarcie bota.';
+                    } else {
+                        const updated = await updateGuildRanking(
+                            options.client,
+                            { db, repos },
+                            guildId,
+                            savedConfig.ranking_channel_id,
+                            savedConfig.ranking_message_id ?? null,
+                        );
+                        if (!updated) {
+                            rankingWarning =
+                                'Nie udało się zaktualizować rankingu kanału — bot spróbuje ponownie później.';
+                        }
+                    }
                 }
-                return json({ guildId, config: savedConfig });
+                return json({ guildId, config: savedConfig, ...(rankingWarning ? { rankingWarning } : {}) });
             }
             if (req.method === 'DELETE') {
                 repos.guildConfig.deleteForGuild(guildId);
@@ -1474,7 +1571,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
               <div class="col-md-6">
                 <label class="form-label" for="validation_period_days">Okres walidacji (dni)</label>
                 <input class="form-control" id="validation_period_days" name="validation_period_days" type="number" min="0" max="365" />
-                <div class="form-text">Ile dni trwa walidacja zaproszenia.</div>
+                <div class="form-text">Ile dni trwa walidacja zaproszenia. 0 = natychmiastowa walidacja.</div>
               </div>
               <div class="col-md-6">
                 <label class="form-label" for="welcome_channel_id">ID kanału powitań</label>
@@ -1498,7 +1595,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
               <div class="col-md-4">
                 <label class="form-label" for="anti_cheat_window_days">Okno anty-cheat (dni)</label>
                 <input class="form-control" id="anti_cheat_window_days" name="anti_cheat_window_days" type="number" min="0" max="365" />
-                <div class="form-text">Okno wykrywania fałszywych zaproszeń.</div>
+                <div class="form-text">Okno wykrywania fałszywych zaproszeń. 0 = wyłączony.</div>
               </div>
               <div class="col-md-4">
                 <label class="form-label" for="min_account_age_days">Min. wiek konta (dni)</label>
@@ -1679,6 +1776,7 @@ pre.json { max-height: 60vh; overflow: auto; background: var(--bs-tertiary-bg); 
           <div class="col-md-2 d-grid align-self-end"><button class="btn btn-sm btn-primary" type="submit">Utwórz serię</button></div>
         </form>
         <div id="seriesStatus" class="form-text" role="status"></div>
+        <div id="seriesList" class="mt-3" aria-live="polite"></div>
       </details>
       <div id="eventsList" aria-live="polite"></div>
       <div id="eventDetail" class="mt-4" hidden></div>
@@ -1873,6 +1971,8 @@ async function loadConfig(guildId) {
     const data = await api('/api/guilds/' + encodeURIComponent(guildId));
     if (seq !== selectionSeq) return;
     selectedGuild = guildId;
+    document.getElementById('currentGuildBannerValue').textContent = guildId;
+    document.getElementById('currentGuildBannerHint').textContent = 'aktywny serwer';
     loadedConfig = data.config || {};
     fillConfig(loadedConfig);
     document.getElementById('configFields').disabled = false;
@@ -1882,6 +1982,7 @@ async function loadConfig(guildId) {
     setStatus('configStatus', 'Wczytano ' + guildId);
     loadGuildData(guildId, seq);
     loadEvents(guildId);
+    loadSeries(guildId);
   } catch (err) {
     if (seq !== selectionSeq) return;
     if (selectedGuild) document.getElementById('configFields').disabled = false;
@@ -2017,8 +2118,8 @@ document.getElementById('settingForm').onsubmit = async (e) => {
     document.getElementById('settingKey').value = '';
     updateSettingInput();
     await loadSettings();
-    setStatus('settingsStatus', 'Saved ' + key);
-    showToast('Zapisano ' + key);
+    setStatus('settingsStatus', 'Saved ' + key + ' (zastosuje się po restarcie bota)');
+    showToast('Zapisano ' + key + ' (zastosuje się po restarcie bota)');
   } catch (err) { setStatus('settingsStatus', issuesText(err.data) || err.message, true); }
 };
 document.getElementById('configForm').onsubmit = async (e) => {
@@ -2037,8 +2138,8 @@ document.getElementById('configForm').onsubmit = async (e) => {
     const data = await api('/api/guilds/' + encodeURIComponent(selectedGuild), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     loadedConfig = data.config || loadedConfig;
     fillConfig(loadedConfig);
-    setStatus('configStatus', 'Zapisano');
-    showToast('Zapisano konfigurację');
+    setStatus('configStatus', 'Zapisano.' + (data.rankingWarning ? ' ' + data.rankingWarning : ''));
+    showToast(data.rankingWarning ? 'Zapisano konfigurację — ' + data.rankingWarning : 'Zapisano konfigurację');
   } catch (err) { setStatus('configStatus', issuesText(err.data) || err.message, true); }
   finally { btn.disabled = false; }
 };
@@ -2160,7 +2261,7 @@ const AWARD_STATUS = {
   failed: ['Błąd', 'text-bg-danger'],
   revoked: ['Cofnięto', 'text-bg-warning'],
 };
-const SNOWFLAKE = /^d{17,20}$/;
+const SNOWFLAKE = /^\\d{17,20}$/;
 let eventsCache = new Map();
 let eventsSeq = 0;
 let selectedEventId = null;
@@ -2239,6 +2340,7 @@ function eventDropdown(ev) {
     add('start', 'Start');
     add('delete', 'Usuń', true);
   }
+  if (ev.status === 'cancelled') add('delete', 'Usuń', true);
   if (ev.status === 'active') add('end', 'Zakończ');
   if (ev.status === 'scheduled' || ev.status === 'active') add('cancel', 'Anuluj', true);
   if (ev.status === 'ended') add('apply', 'Przyznaj nagrody');
@@ -2274,12 +2376,12 @@ async function loadEvents(guildId) {
   document.getElementById('eventNew').disabled = true;
   setStatus('eventsStatus', 'Wczytywanie eventów…');
   try {
-    const data = await api('/api/guilds/' + encodeURIComponent(guild) + '/events');
+    const data = await api('/api/guilds/' + encodeURIComponent(guild) + '/events?limit=100');
     if (seq !== eventsSeq || guild !== selectedGuild) return;
     eventsCache = new Map((data.events || []).map((ev) => [ev.id, ev]));
     document.getElementById('eventsGuild').textContent = 'Serwer: ' + guild;
     renderEvents();
-    setStatus('eventsStatus', '');
+    setStatus('eventsStatus', data.hasMore ? 'Pokazano ' + data.events.length + ' (najnowsze)' : '');
   } catch (err) {
     if (seq !== eventsSeq || guild !== selectedGuild) return;
     setStatus('eventsStatus', issuesText(err.data) || err.message, true);
@@ -2306,13 +2408,14 @@ function eventInput(type, value, min, max) {
   if (max !== undefined) input.max = String(max);
   return input;
 }
-function buildEventFields(ev) {
+function buildEventFields(ev, lockType) {
   const wrap = el('div', 'row g-3');
   const name = eventInput('text', ev ? ev.name : ''); name.id = 'eventName'; name.required = true; name.maxLength = 100;
   wrap.appendChild(eventField('Nazwa', name, 'Nazwa widoczna w panelu i ogłoszeniu.'));
   const type = el('select'); type.id = 'eventType';
   Object.keys(EVENT_TYPES).forEach((key) => { const opt = el('option', '', EVENT_TYPES[key]); opt.value = key; type.appendChild(opt); });
   type.value = ev ? ev.type : 'contest';
+  type.disabled = Boolean(lockType);
   wrap.appendChild(eventField('Typ', type, 'Konkurs = top N, kamień milowy = próg, własny = ręczne punkty.'));
   const starts = eventInput('datetime-local', toLocalInput(ev ? ev.startsAt : null) || toLocalInput(new Date().toISOString())); starts.id = 'eventStarts'; starts.required = true;
   wrap.appendChild(eventField('Start', starts));
@@ -2344,7 +2447,7 @@ function openEventDialog(ev, mode) {
   document.getElementById('eventDialogTitle').textContent = editing ? 'Edytuj event' : 'Nowy event';
   document.getElementById('eventSave').textContent = editing ? 'Zapisz event' : 'Utwórz event';
   clear(document.getElementById('eventFields'));
-  document.getElementById('eventFields').appendChild(buildEventFields(source));
+  document.getElementById('eventFields').appendChild(buildEventFields(source, editing));
   document.getElementById('eventType').onchange = syncEventFields;
   syncEventFields();
   setStatus('eventFormStatus', '');
@@ -2403,18 +2506,29 @@ async function saveEvent(e) {
 }
 async function runEventAction(id, action, button) {
   if (!selectedGuild) return;
-  const confirmations = { start: 'Uruchomić event?', end: 'Zakończyć event? Ranking zostanie zamknięty.', cancel: 'Anulować event?', apply: 'Przyznać nagrody? Operacja jest idempotentna.', delete: 'Usunąć event? Tej operacji nie można cofnąć.' };
+  const confirmations = { start: 'Uruchomić event?', end: 'Zakończyć event? Ranking zostanie zamknięty.', cancel: 'Anulować event?', apply: 'Przyznać nagrody? Operacja jest idempotentna; nieudane próby ponowi scheduler.', delete: 'Usunąć event? Tej operacji nie można cofnąć.' };
   const confirmKey = action === 'apply-rewards' ? 'apply' : action;
   if (confirmations[confirmKey] && !confirm(confirmations[confirmKey])) return;
   if (button) button.disabled = true;
   try {
     const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id);
+    let message = 'Wykonano akcję.';
     if (action === 'delete') { await api(base, { method: 'DELETE' }); if (selectedEventId === id) closeEventDetail(); }
-    else await api(base + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    else {
+      const data = await api(base + '/' + action, { method: 'POST', headers: { 'content-type': 'application/json' } });
+      if (action === 'apply-rewards') {
+        if (data.granted) {
+          const g = data.granted;
+          message = 'Nagrody — role: ' + g.grantedRole + ', bonus: ' + g.grantedBonus + ', błędy: ' + g.failed + ', oczekuje: ' + g.pending + '.';
+        } else {
+          message = 'Przygotowano nagrody (' + data.prepared + '); przyzna je bot.';
+        }
+      }
+    }
     await loadEvents(selectedGuild);
     if (selectedEventId) await loadEventDetail(selectedEventId);
-    setStatus('eventsStatus', 'Wykonano akcję.');
-    showToast('Wykonano akcję.');
+    setStatus('eventsStatus', message);
+    showToast(message);
   } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
   finally { if (button) button.disabled = false; }
 }
@@ -2440,8 +2554,18 @@ async function loadEventDetail(id) {
     const score = eventInput('number', 0, -1000000, 1000000); score.id = 'entryScore'; score.classList.add('form-control', 'form-control-sm');
     const note = eventInput('text', ''); note.id = 'entryNote'; note.placeholder = 'notatka'; note.classList.add('form-control', 'form-control-sm');
     const submit = el('button', 'btn btn-sm btn-primary', 'Dodaj / zmień punkty'); submit.type = 'submit';
+    const remove = el('button', 'btn btn-sm btn-outline-danger mt-1', 'Usuń punkty'); remove.type = 'button';
+    remove.onclick = async () => {
+      const userId = user.value.trim();
+      if (!SNOWFLAKE.test(userId)) { setStatus('eventsStatus', 'ID użytkownika musi mieć 17–20 cyfr.', true); return; }
+      if (!confirm('Usunąć punkty użytkownika ' + userId + '?')) return;
+      try {
+        await api('/api/guilds/' + encodeURIComponent(selectedGuild) + '/events/' + encodeURIComponent(id) + '/entries/' + encodeURIComponent(userId), { method: 'DELETE' });
+        await loadEventDetail(id);
+      } catch (err) { setStatus('eventsStatus', issuesText(err.data) || err.message, true); }
+    };
     const col = (node) => { const c = el('div', 'col-md-3'); c.appendChild(node); entryForm.appendChild(c); };
-    col(user); col(score); col(note); const btnCol = el('div', 'col-md-3 d-grid'); btnCol.appendChild(submit); entryForm.appendChild(btnCol);
+    col(user); col(score); col(note); const btnCol = el('div', 'col-md-3 d-grid'); btnCol.append(submit, remove); entryForm.appendChild(btnCol);
     entryForm.onsubmit = async (e) => {
       e.preventDefault();
       const userId = user.value.trim();
@@ -2508,8 +2632,63 @@ document.getElementById('seriesForm').onsubmit = async (e) => {
     setStatus('seriesStatus', 'Utworzono serię i pierwszy event.');
     document.getElementById('seriesForm').reset();
     await loadEvents(selectedGuild);
+    await loadSeries(selectedGuild);
   } catch (err) { setStatus('seriesStatus', issuesText(err.data) || err.message, true); }
 };
+let seriesCache = [];
+function seriesSchedule(series) {
+  if (series.cadence !== 'monthly') return 'jednorazowo, ' + series.durationDays + ' dni';
+  return 'co miesiąc, dzień ' + (series.dayOfMonth == null ? '—' : series.dayOfMonth) + ', ' + series.durationDays + ' dni';
+}
+function renderSeries() {
+  const root = document.getElementById('seriesList');
+  if (!root) return;
+  clear(root);
+  if (!seriesCache.length) { root.appendChild(el('p', 'text-body-secondary mb-0', 'Brak serii.')); return; }
+  const rows = seriesCache.map((series) => {
+    const name = el('div');
+    name.appendChild(el('div', 'fw-semibold', series.name));
+    name.appendChild(el('div', 'small text-body-secondary font-monospace', series.id));
+    const actions = el('div', 'd-flex gap-1');
+    if (series.active) {
+      const deactivate = el('button', 'btn btn-sm btn-outline-warning', 'Dezaktywuj');
+      deactivate.type = 'button';
+      deactivate.onclick = () => runSeriesAction(series.id, 'deactivate', deactivate);
+      actions.appendChild(deactivate);
+    }
+    const remove = el('button', 'btn btn-sm btn-outline-danger', 'Usuń');
+    remove.type = 'button';
+    remove.onclick = () => runSeriesAction(series.id, 'delete', remove);
+    actions.appendChild(remove);
+    return [name, EVENT_TYPES[series.type] || series.type, seriesSchedule(series), series.active ? 'aktywna' : 'wstrzymana', actions];
+  });
+  root.appendChild(eventTable(['Nazwa', 'Typ', 'Harmonogram', 'Status', 'Akcje'], rows));
+}
+async function loadSeries(guildId) {
+  const guild = guildId || selectedGuild;
+  if (!guild) { seriesCache = []; renderSeries(); return; }
+  try {
+    const data = await api('/api/guilds/' + encodeURIComponent(guild) + '/event-series');
+    if (selectedGuild && guild !== selectedGuild) return;
+    seriesCache = data.series || [];
+    renderSeries();
+  } catch (err) { setStatus('seriesStatus', issuesText(err.data) || err.message, true); }
+}
+async function runSeriesAction(id, action, button) {
+  if (!selectedGuild) return;
+  const question = action === 'delete' ? 'Usunąć serię? Tej operacji nie można cofnąć.' : 'Dezaktywować serię? Nowe eventy nie będą tworzone.';
+  if (!confirm(question)) return;
+  if (button) button.disabled = true;
+  const base = '/api/guilds/' + encodeURIComponent(selectedGuild) + '/event-series/' + encodeURIComponent(id);
+  try {
+    if (action === 'delete') await api(base, { method: 'DELETE' });
+    else await api(base, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ active: false }) });
+    await loadSeries(selectedGuild);
+    await loadEvents(selectedGuild);
+    setStatus('seriesStatus', action === 'delete' ? 'Usunięto serię.' : 'Dezaktywowano serię.');
+  } catch (err) { setStatus('seriesStatus', issuesText(err.data) || err.message, true); }
+  finally { if (button) button.disabled = false; }
+}
 loadOverview();
 loadGuilds();
 loadSettings();
@@ -2549,6 +2728,7 @@ loadSettings();
                 headers: {
                     'content-type': 'application/javascript; charset=utf-8',
                     'cache-control': 'public, max-age=86400',
+                    ...securityHeaders(),
                 },
             });
         }
@@ -2557,23 +2737,16 @@ loadSettings();
                 headers: {
                     'content-type': 'text/css; charset=utf-8',
                     'cache-control': 'public, max-age=86400',
+                    ...securityHeaders(),
                 },
             });
         }
         if (url.pathname === '/login') {
             if (req.method === 'GET') {
-                if (checkAuth(req, options.token)) {
+                if (checkAuth(req)) {
                     return Response.redirect(new URL('/', url).toString(), 302);
                 }
-                return new Response(loginPage(), {
-                    headers: {
-                        'content-type': 'text/html; charset=utf-8',
-                        'cache-control': 'no-store',
-                        'x-content-type-options': 'nosniff',
-                        'x-frame-options': 'DENY',
-                        'referrer-policy': 'no-referrer',
-                    },
-                });
+                return htmlPageResponse(loginPage());
             }
             if (req.method === 'POST') {
                 const ip = clientIp(req);
@@ -2584,16 +2757,8 @@ loadSettings();
                 pruneMap(loginAttempts, ipNow);
                 const attempts = (loginAttempts.get(ip) ?? []).filter((t) => ipNow - t < 60_000);
                 if (attempts.length >= 10) {
-                    return new Response(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), {
-                        status: 429,
-                        headers: {
-                            'content-type': 'text/html; charset=utf-8',
-                            'cache-control': 'no-store',
-                            'retry-after': '60',
-                            'x-content-type-options': 'nosniff',
-                            'x-frame-options': 'DENY',
-                            'referrer-policy': 'no-referrer',
-                        },
+                    return htmlPageResponse(loginPage('Zbyt wiele prób. Spróbuj ponownie za minutę.'), 429, {
+                        'retry-after': '60',
                     });
                 }
                 let submitted: string;
@@ -2601,53 +2766,40 @@ loadSettings();
                     const form = await req.formData();
                     submitted = String(form.get('token') ?? '');
                 } catch {
-                    return new Response(loginPage('Nieprawidłowy formularz'), {
-                        status: 400,
-                        headers: {
-                            'content-type': 'text/html; charset=utf-8',
-                            'cache-control': 'no-store',
-                            'x-content-type-options': 'nosniff',
-                            'x-frame-options': 'DENY',
-                            'referrer-policy': 'no-referrer',
-                        },
-                    });
+                    return htmlPageResponse(loginPage('Nieprawidłowy formularz'), 400);
                 }
                 if (!options.token || safeEqual(submitted, options.token)) {
                     loginAttempts.delete(ip);
+                    const sessionId = createSession();
                     const secure = url.protocol === 'https:' ? '; Secure' : '';
                     return new Response(null, {
                         status: 302,
                         headers: {
                             location: '/',
-                            'set-cookie': `admin_session=${encodeURIComponent(options.token ?? '')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secure}`,
+                            'set-cookie': `admin_session=${encodeURIComponent(sessionId)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secure}`,
+                            ...securityHeaders(),
                         },
                     });
                 }
                 attempts.push(ipNow);
                 loginAttempts.set(ip, attempts.slice(-10));
-                return new Response(loginPage('Nieprawidłowe hasło'), {
-                    status: 401,
-                    headers: {
-                        'content-type': 'text/html; charset=utf-8',
-                        'cache-control': 'no-store',
-                        'x-content-type-options': 'nosniff',
-                        'x-frame-options': 'DENY',
-                        'referrer-policy': 'no-referrer',
-                    },
-                });
+                return htmlPageResponse(loginPage('Nieprawidłowe hasło'), 401);
             }
         }
         if (url.pathname === '/logout' && req.method === 'POST') {
+            if (!sameOrigin(req, url)) return json({ error: 'invalid origin' }, 403);
+            destroySession(getCookie(req, 'admin_session'));
             return new Response(null, {
                 status: 302,
                 headers: {
                     location: '/login',
                     'set-cookie': 'admin_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+                    ...securityHeaders(),
                 },
             });
         }
         if (url.pathname === '/' || url.pathname === '/index.html') {
-            if (!checkAuth(req, options.token)) {
+            if (!checkAuth(req)) {
                 return Response.redirect(new URL('/login', url).toString(), 302);
             }
             return new Response(html, {
@@ -2670,7 +2822,7 @@ loadSettings();
                 return json({ error: 'internal server error' }, 500);
             }
         }
-        return new Response('not found', { status: 404 });
+        return new Response('not found', { status: 404, headers: securityHeaders() });
     }
 
     return { fetch: fetchHandler };
@@ -2693,6 +2845,12 @@ export function startAdminServer(options: AdminServerOptions = {}): AdminServerH
     envVars.CLIENT_ID ??= '000000000000000000';
 
     const token = options.token ?? envVars.ADMIN_TOKEN;
+    if (token && token.length < 16) {
+        throw new Error('ADMIN_TOKEN must be at least 16 characters');
+    }
+    if (token && token.length < 32) {
+        console.warn('[admin] ADMIN_TOKEN is shorter than 32 characters; use a longer token.');
+    }
     const parsedPort = options.port ?? Number(envVars.ADMIN_PORT ?? 3000);
     const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000;
     const host = options.host ?? envVars.ADMIN_HOST ?? '127.0.0.1';
@@ -2719,7 +2877,7 @@ export function startAdminServer(options: AdminServerOptions = {}): AdminServerH
     }
     let server: ReturnType<typeof Bun.serve> | undefined;
     const app = createAdminApp(db, {
-        ...(token ? { token } : {}),
+        ...(token ? { token } : { allowInsecure: true }),
         ...(options.client ? { client: options.client } : {}),
         clientIp: (req) => server?.requestIP(req)?.address ?? 'local',
     });

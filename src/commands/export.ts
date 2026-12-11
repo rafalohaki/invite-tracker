@@ -7,11 +7,13 @@ import {
     PermissionFlagsBits,
     SlashCommandBuilder,
 } from 'discord.js';
+import { t } from '@/i18n/translator.ts';
 import type { AppContext, Command } from '@/types/discord.ts';
 import { toCsv } from '@/utils/csv.ts';
 import { fetchMembersBatch } from '@/utils/discord-members.ts';
 import { getErrorMessage } from '@/utils/errors.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
+import { hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 const LEADERBOARD_EXPORT_LIMIT = 1000;
 const JOINS_EXPORT_LIMIT = 5000;
@@ -39,6 +41,13 @@ export function buildExportCommand(ctx: AppContext): Command {
                 });
                 return;
             }
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.reply({
+                    content: t('check.error_permission_admin', {}, ctx.repos.guildConfig.getLocale(guild.id)),
+                    flags: MessageFlags.Ephemeral,
+                });
+                return;
+            }
             const prefix = `[ExportCmd][Guild:${guild.id}][User:${user.id}]`;
             const sub = interaction.options.getSubcommand(true);
             // Defer: leaderboard export batch-fetches display names, which can take a moment.
@@ -49,7 +58,7 @@ export function buildExportCommand(ctx: AppContext): Command {
                 let filename: string;
 
                 if (sub === 'leaderboard') {
-                    const rows = ctx.repos.trackedJoins.getLeaderboard(guild.id, LEADERBOARD_EXPORT_LIMIT, 'all');
+                    const rows = ctx.repos.trackedJoins.listLeaderboardBreakdown(guild.id, LEADERBOARD_EXPORT_LIMIT);
                     const presence = await fetchMembersBatch(
                         guild,
                         rows.map((r) => r.inviterId),
@@ -60,9 +69,7 @@ export function buildExportCommand(ctx: AppContext): Command {
                         rows.map((r, i) => {
                             const member = presence.get(r.inviterId);
                             const displayName = member?.status === 'present' ? member.member.displayName : '';
-                            const validated = ctx.repos.trackedJoins.countByStatus(guild.id, r.inviterId, 'validated');
-                            const bonus = ctx.repos.bonusInvites.get(guild.id, r.inviterId);
-                            return [i + 1, r.inviterId, displayName, validated, bonus, r.count];
+                            return [i + 1, r.inviterId, displayName, r.validated, r.bonus, r.count];
                         }),
                     );
                     filename = `leaderboard-${guild.id}.csv`;

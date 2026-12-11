@@ -17,15 +17,16 @@ import { updateGuildRanking } from '@/services/ranking-channel.ts';
 import type { AppClient, AppContext, Command } from '@/types/discord.ts';
 import { getErrorMessage } from '@/utils/errors.ts';
 import { logError, logInfo, logWarn } from '@/utils/logger.ts';
+import { hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 const SNOWFLAKE = /^\d{17,20}$/;
 
 const ConfigValueSchema = {
-    validation_period_days: z.coerce.number().int().min(1).max(365),
+    validation_period_days: z.coerce.number().int().min(0).max(365),
     welcome_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
     welcome_template: z.string().min(1).max(1000),
     locale: z.enum(['en', 'pl', 'custom']),
-    anti_cheat_window_days: z.coerce.number().int().min(1).max(365),
+    anti_cheat_window_days: z.coerce.number().int().min(0).max(365),
     min_account_age_days: z.coerce.number().int().min(0).max(365),
     log_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
     ranking_channel_id: z.string().regex(SNOWFLAKE, 'must be a valid Discord channel ID (17–20 digits)'),
@@ -64,6 +65,10 @@ export function buildConfigCommand(ctx: AppContext): Command {
     return {
         data,
         async autocomplete(interaction: AutocompleteInteraction) {
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.respond([]);
+                return;
+            }
             const focused = interaction.options.getFocused().toLowerCase();
             const matches = CONFIG_KEYS.filter((k) => k.startsWith(focused));
             await interaction.respond(matches.map((k) => ({ name: k, value: k })));
@@ -72,6 +77,13 @@ export function buildConfigCommand(ctx: AppContext): Command {
             const { guild, user } = interaction;
             if (!guild) {
                 await interaction.reply({ content: t('general.error_guild_only'), flags: MessageFlags.Ephemeral });
+                return;
+            }
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.reply({
+                    content: t('check.error_permission_admin', {}, ctx.repos.guildConfig.getLocale(guild.id)),
+                    flags: MessageFlags.Ephemeral,
+                });
                 return;
             }
             const prefix = `[ConfigCmd][Guild:${guild.id}][User:${user.id}]`;

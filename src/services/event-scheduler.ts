@@ -28,6 +28,13 @@ export async function runEventSchedulerTick(client: AppClient, ctx: AppContext, 
     for (const event of repo.listEndedEventsWithoutAwards()) {
         const graceDays = ctx.repos.guildConfig.getOrDefault(event.guildId).validation_period_days;
         if (Date.parse(event.endsAt) + graceDays * 86_400_000 > now.getTime()) continue;
+        // The ranking only counts validated joins; a pending row inside the window may still
+        // turn into a qualifier, so snapshotting awards now would truncate the results.
+        const pending = ctx.repos.trackedJoins.countPendingInWindow(event.guildId, event.startsAt, event.endsAt);
+        if (pending > 0) {
+            logInfo(`[Events] Deferring awards for ${event.id}: ${pending} pending join(s) in window`);
+            continue;
+        }
         prepareEventAwards(repo, event.guildId, event.id);
     }
 
@@ -55,6 +62,8 @@ export async function runEventSchedulerTick(client: AppClient, ctx: AppContext, 
     for (const series of repo.listActiveMonthlySeries()) {
         if (repo.listOpenSeriesEvents(series.id).length > 0) continue;
         const latest = repo.getLatestEventForSeries(series.id);
+        // A cancelled cycle means an admin stopped this series; do not resurrect it.
+        if (latest?.status === 'cancelled') continue;
         const startsAt = nextMonthlyStartUtc(
             series.dayOfMonth ?? 1,
             series.durationDays,

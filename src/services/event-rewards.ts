@@ -1,6 +1,7 @@
 import { ROLE_ASSIGN_THROTTLE_MS } from '@/config/constants.ts';
 import type { EventRepository } from '@/db/repositories/events.ts';
 import { getEventRanking } from '@/services/event-ranking.ts';
+import { assignEligibleRoles } from '@/services/role-rewards.ts';
 import type { EventAwardRow, EventRow } from '@/types/db.ts';
 import type { AppClient, AppContext } from '@/types/discord.ts';
 import { logInfo, logWarn } from '@/utils/logger.ts';
@@ -20,6 +21,30 @@ export interface EventRewardResult {
 
 function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * A bonus grant changes the inviter's total (validated + bonus), which can cross a
+ * RoleRewards threshold. Re-run the role sweep after the grant; never let a Discord
+ * fetch/role failure fail the award itself.
+ */
+async function syncRoleRewardsAfterBonus(
+    client: AppClient,
+    ctx: AppContext,
+    guildId: string,
+    userId: string,
+): Promise<void> {
+    try {
+        const guild = client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId).catch(() => null));
+        if (!guild) return;
+        const member = await guild.members.fetch(userId).catch(() => null);
+        if (!member) return;
+        const validated = ctx.repos.trackedJoins.countByStatus(guildId, userId, 'validated');
+        const bonus = ctx.repos.bonusInvites.get(guildId, userId);
+        await assignEligibleRoles(ctx, guild, member, validated + bonus);
+    } catch (err) {
+        logWarn(`[Events][Guild:${guildId}][User:${userId}] Role reward sync after bonus failed:`, err);
+    }
 }
 
 export function prepareEventAwards(repo: EventRepository, guildId: string, eventId: string): number {
@@ -106,9 +131,12 @@ export async function applyEventAwards(
 
     for (const award of ctx.repos.events.listAwards(guildId, eventId)) {
         if (award.awardType === 'bonus') {
-            if (award.status === 'pending') {
+            if (award.status === 'pending' || award.status === 'failed') {
                 const granted = ctx.repos.events.grantBonusAward(guildId, award.id);
-                if (granted) result.grantedBonus++;
+                if (granted) {
+                    result.grantedBonus++;
+                    await syncRoleRewardsAfterBonus(client, ctx, guildId, granted.userId);
+                }
             }
             continue;
         }

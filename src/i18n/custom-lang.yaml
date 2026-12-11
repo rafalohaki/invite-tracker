@@ -7,8 +7,8 @@
 en: # Default English strings (MUST be present)
   ## Panel
   panel:
-    message: "🛠️ Panel Invite Trackera: {url}"
-    open_button: "Otwórz panel"
+    message: "🛠️ Invite Tracker panel: {url}"
+    open_button: "Open panel"
 
   ## Events
   events:
@@ -27,6 +27,7 @@ en: # Default English strings (MUST be present)
     footer_success: "Validated = stayed 1 week | Pending = awaiting 1 week"
     footer_db_error: "Invite counts may be inaccurate due to a DB error."
     error_no_link: "`Error: Could not retrieve or generate link.`"
+    error_invalid_channel_type: "I can't create an invite in that channel type. Please run this command in a text channel."
     error_permission_create: "I don't have permission to create invites in the channel **#{channel_name}**. Please ask an admin for permission or try another channel."
     error_permission_create_generic: "I encountered a permission error creating the invite in **#{channel_name}**. Please check my 'Create Invite' permission."
     error_failed_create_save: "Failed to create or save a new invite link."
@@ -138,6 +139,7 @@ custom: # Add your custom language translations here
     footer_success: "Prawidłowe: pobyt > 1 tyg. | Oczekujące: pobyt < 1 tyg."
     footer_db_error: "Liczba zaproszeń może być niedokładna z powodu błędu bazy danych."
     error_no_link: "`Błąd: Nie można było pobrać lub wygenerować linku.`"
+    error_invalid_channel_type: "Nie mogę utworzyć zaproszenia w kanale tego typu. Uruchom tę komendę na kanale tekstowym."
     error_permission_create: "Nie mam uprawnień do tworzenia zaproszeń w kanale **#{channel_name}**. Poproś administratora o uprawnienia lub spróbuj w innym kanale."
     error_permission_create_generic: "Napotkano błąd uprawnień podczas tworzenia zaproszenia w **#{channel_name}**. Sprawdź moje uprawnienia 'Tworzenie zaproszenia'."
     error_failed_create_save: "Nie udało się utworzyć lub zapisać nowego linku zaproszenia."

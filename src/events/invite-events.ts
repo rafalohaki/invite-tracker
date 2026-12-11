@@ -1,5 +1,5 @@
 import { Events } from 'discord.js';
-import { removeCachedUse, setCachedUse } from '@/services/invite-cache.ts';
+import { removeCachedInvite, setCachedInvite } from '@/services/invite-cache.ts';
 import type { AppClient, AppContext } from '@/types/discord.ts';
 import { logDebug, logError, logInfo } from '@/utils/logger.ts';
 
@@ -15,7 +15,7 @@ export function registerInviteEvents(client: AppClient, ctx: AppContext): void {
         const guildId = invite.guild?.id;
         if (!guildId) return;
         try {
-            setCachedUse(guildId, invite.code, invite.uses ?? 0);
+            setCachedInvite(guildId, invite.code, invite.uses ?? 0, invite.inviter?.id ?? invite.inviterId ?? null);
             logDebug(`[InviteCreate][Guild:${guildId}] Cached new invite ${invite.code}.`);
         } catch (err) {
             logError(`[InviteCreate][Guild:${guildId}] Failed to cache invite:`, err);
@@ -27,7 +27,7 @@ export function registerInviteEvents(client: AppClient, ctx: AppContext): void {
         if (!guildId) return;
         const prefix = `[InviteDelete][Guild:${guildId}]`;
         try {
-            removeCachedUse(guildId, invite.code);
+            removeCachedInvite(guildId, invite.code);
             const tracked = ctx.repos.userInvites.getByCode(invite.code, guildId);
             if (tracked) {
                 ctx.repos.userInvites.delete(tracked.userId, guildId, invite.code);

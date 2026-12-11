@@ -48,6 +48,20 @@ describe('translator', () => {
         expect(t('panel.open_button', {}, 'pl')).not.toContain('MISSING_TRANSLATION');
     });
 
+    it('has the invalid-channel-type invite error in both locales', () => {
+        expect(t('invite.error_invalid_channel_type', {}, 'en')).not.toContain('MISSING_TRANSLATION');
+        expect(t('invite.error_invalid_channel_type', {}, 'custom')).not.toContain('MISSING_TRANSLATION');
+    });
+
+    it('serves English (not Polish) panel strings in en locale', () => {
+        expect(t('panel.open_button', {}, 'en')).toBe('Open panel');
+        expect(t('panel.message', { url: 'http://x' }, 'en')).not.toContain('Trackera');
+    });
+
+    it('inserts placeholder values containing $$ literally', () => {
+        expect(t('invite.embed_title', { username: 'A$$B' }, 'en')).toBe("A$$B's Invite Link");
+    });
+
     it('serves Polish for the first-class pl locale', () => {
         const out = t('invite.embed_title', { username: 'Krzysiek' }, 'pl');
         expect(out).toContain('Link Zaproszenia');

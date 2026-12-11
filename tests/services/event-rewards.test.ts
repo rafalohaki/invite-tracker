@@ -6,6 +6,7 @@ import { createTestDb } from '../helpers/in-memory-db.ts';
 
 const G = '111111111111111111';
 const ROLE = '123456789012345678';
+const ROLE2 = '223456789012345678';
 
 interface Stub {
     client: AppClient;
@@ -16,6 +17,7 @@ function makeStub(options: { hasRole?: boolean; canManage?: boolean; roleAbove?:
     const memberRoles = new Map<string, unknown>();
     if (options.hasRole) memberRoles.set(ROLE, { id: ROLE });
     const role = { id: ROLE, managed: false, position: 1 };
+    const role2 = { id: ROLE2, managed: false, position: 1 };
     const everyone = { id: G };
     const me = {
         permissions: { has: () => options.canManage !== false },
@@ -24,8 +26,11 @@ function makeStub(options: { hasRole?: boolean; canManage?: boolean; roleAbove?:
     const member = {
         roles: {
             cache: { has: (id: string) => memberRoles.has(id) },
-            add: async () => {
-                memberRoles.set(ROLE, role);
+            add: async (input: string | { id: string } | Array<string | { id: string }>) => {
+                for (const entry of Array.isArray(input) ? input : [input]) {
+                    const id = typeof entry === 'string' ? entry : entry.id;
+                    memberRoles.set(id, { id });
+                }
             },
             remove: async () => {
                 memberRoles.delete(ROLE);
@@ -34,7 +39,14 @@ function makeStub(options: { hasRole?: boolean; canManage?: boolean; roleAbove?:
     };
     const guild = {
         id: G,
-        roles: { everyone, fetch: async () => role },
+        roles: {
+            everyone,
+            cache: new Map([
+                [ROLE, role],
+                [ROLE2, role2],
+            ]),
+            fetch: async () => role,
+        },
         members: { me, fetch: async () => member },
     };
     const client = {
@@ -107,6 +119,40 @@ describe('event rewards', () => {
         expect(result.failed).toBe(1);
         const awards = ctx.repos.events.listAwards(G, event.id, 'failed');
         expect(awards[0]?.reason).toBe('role-above-bot');
+    });
+
+    test('retries a failed bonus award and re-runs role rewards with the new total', async () => {
+        const event = endedContest(3);
+        // u1 has 2 validated joins, so a threshold-5 role only becomes reachable through the bonus.
+        ctx.repos.roleRewards.add(G, 5, ROLE2);
+        prepareEventAwards(ctx.repos.events, G, event.id);
+        const bonusAward = ctx.repos.events.getAward(G, event.id, 'u1', 'bonus')!;
+        ctx.repos.events.markAwardFailed(G, bonusAward.id, 'transient');
+
+        const result = await applyEventAwards(stub.client, ctx, G, event.id, { throttleMs: 0 });
+
+        expect(result.grantedBonus).toBe(1);
+        expect(ctx.repos.events.getAward(G, event.id, 'u1', 'bonus')?.status).toBe('granted');
+        expect(ctx.repos.bonusInvites.get(G, 'u1')).toBe(3);
+        // Bonus counts toward role-reward eligibility alongside validated joins.
+        expect(stub.memberRoles.has(ROLE2)).toBe(true);
+
+        const second = await applyEventAwards(stub.client, ctx, G, event.id, { throttleMs: 0 });
+        expect(second.grantedBonus).toBe(0);
+        expect(ctx.repos.bonusInvites.get(G, 'u1')).toBe(3);
+    });
+
+    test('bonus grant still succeeds when the guild is unavailable for role sync', async () => {
+        const event = endedContest(3);
+        prepareEventAwards(ctx.repos.events, G, event.id);
+        const offline = {
+            guilds: { cache: new Map(), fetch: async () => null },
+        } as unknown as AppClient;
+
+        const result = await applyEventAwards(offline, ctx, G, event.id, { throttleMs: 0 });
+
+        expect(result.grantedBonus).toBe(1);
+        expect(ctx.repos.bonusInvites.get(G, 'u1')).toBe(3);
     });
 
     test('revokes a previous series role when the latest cycle misses qualification', async () => {

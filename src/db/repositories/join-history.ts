@@ -29,11 +29,15 @@ export class JoinHistoryRepository {
                  LIMIT 1
              )`,
         );
-        // Most recent record where the user already left, inside the window.
+        // Most recent *attributed* record where the user already left, inside the window.
+        // Unattributed rows (inviterId NULL) are skipped: they carry no inviter to compare
+        // against, so picking one would let a farmer launder a suspicious rejoin by joining
+        // once through a vanity/unknown invite in between.
         // Same id-vs-timestamp reasoning: order by id DESC to break ties on equal leftTimestamp.
         this.stmtGetRecentRejoin = db.query<JoinHistoryRow, [string, string, string]>(
             `SELECT * FROM JoinHistory
              WHERE guildId = ? AND userId = ? AND leftTimestamp IS NOT NULL AND leftTimestamp >= ?
+               AND inviterId IS NOT NULL
              ORDER BY id DESC
              LIMIT 1`,
         );

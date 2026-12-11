@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
+import { BonusInvitesRepository } from '@/db/repositories/bonus-invites.ts';
 import { TrackedJoinsRepository } from '@/db/repositories/tracked-joins.ts';
 import { createTestDb } from '../helpers/in-memory-db.ts';
 
@@ -9,17 +10,59 @@ describe('TrackedJoinsRepository', () => {
         repo = new TrackedJoinsRepository(createTestDb());
     });
 
-    it('upsertPending creates a row then a second call resets pending state', () => {
+    it('upsertPending creates a row and refreshes attribution while it is still pending', () => {
         repo.upsertPending('g1', 'invitee1', 'inviter1', 'CODE');
         let row = repo.getPending('g1', 'invitee1');
         expect(row?.status).toBe('pending');
 
-        // Simulate validation having moved it forward, then a new join resets.
+        // Still pending, so a re-join refreshes the attributed inviter/code.
         repo.upsertPending('g1', 'invitee1', 'inviter2', 'CODE2');
         row = repo.getPending('g1', 'invitee1');
         expect(row?.inviterId).toBe('inviter2');
         expect(row?.inviteCodeUsed).toBe('CODE2');
         expect(row?.status).toBe('pending');
+    });
+
+    it('upsert never resets a validated row', () => {
+        repo.upsertPending('g1', 'invitee1', 'inviter1', 'CODE');
+        const [candidate] = repo.findCandidatesForValidation(new Date().toISOString());
+        repo.bulkUpdateStatus([
+            {
+                id: candidate!.id,
+                status: 'validated',
+                validationTime: new Date().toISOString(),
+                leaveTime: null,
+            },
+        ]);
+
+        repo.upsertPending('g1', 'invitee1', 'inviter2', 'CODE2');
+        let row = repo.getByInvitee('g1', 'invitee1');
+        expect(row?.status).toBe('validated');
+        expect(row?.inviterId).toBe('inviter1');
+        expect(row?.inviteCodeUsed).toBe('CODE');
+        expect(row?.validationTimestamp).not.toBeNull();
+
+        repo.upsertWithStatus('g1', 'invitee1', 'inviter3', 'CODE3', 'flagged');
+        row = repo.getByInvitee('g1', 'invitee1');
+        expect(row?.status).toBe('validated');
+        expect(row?.inviterId).toBe('inviter1');
+    });
+
+    it('upsert never resets a flagged or left_early row', () => {
+        repo.upsertWithStatus('g1', 'flagged1', 'inviter1', 'A', 'flagged');
+        repo.upsertWithStatus('g1', 'left1', 'inviter1', 'B', 'left_early');
+        repo.upsertPending('g1', 'flagged1', 'inviter2', 'C');
+        repo.upsertPending('g1', 'left1', 'inviter2', 'D');
+        expect(repo.getByInvitee('g1', 'flagged1')?.status).toBe('flagged');
+        expect(repo.getByInvitee('g1', 'flagged1')?.inviterId).toBe('inviter1');
+        expect(repo.getByInvitee('g1', 'left1')?.status).toBe('left_early');
+        expect(repo.getByInvitee('g1', 'left1')?.inviterId).toBe('inviter1');
+    });
+
+    it('upsertWithStatus can still flag a pending row', () => {
+        repo.upsertPending('g1', 'i1', 'inviter1', 'A');
+        repo.upsertWithStatus('g1', 'i1', 'inviter1', 'A', 'flagged');
+        expect(repo.getByInvitee('g1', 'i1')?.status).toBe('flagged');
     });
 
     it('markLeftEarly only updates pending rows', () => {
@@ -57,6 +100,26 @@ describe('TrackedJoinsRepository', () => {
         expect(repo.countByStatus('g1', 'inv1', 'left_early')).toBe(1);
     });
 
+    it('countPendingInWindow counts only pending rows inside [from, to)', () => {
+        const db = (repo as unknown as { db: ReturnType<typeof createTestDb> }).db;
+        const insert = db.prepare(
+            `INSERT INTO TrackedJoins (guildId, inviteeId, inviterId, inviteCodeUsed, status, joinTimestamp)
+             VALUES (?, ?, 'inv1', 'C', ?, ?)`,
+        );
+        insert.run('g1', 'inWindow', 'pending', '2026-11-02T00:00:00.000Z');
+        insert.run('g1', 'atStart', 'pending', '2026-11-01T00:00:00.000Z');
+        insert.run('g1', 'atEnd', 'pending', '2026-11-30T00:00:00.000Z');
+        insert.run('g1', 'before', 'pending', '2026-10-31T23:59:59.000Z');
+        insert.run('g1', 'validated', 'validated', '2026-11-05T00:00:00.000Z');
+        insert.run('g2', 'otherGuild', 'pending', '2026-11-05T00:00:00.000Z');
+
+        expect(repo.countPendingInWindow('g1', '2026-11-01T00:00:00.000Z', '2026-11-30T00:00:00.000Z')).toBe(2);
+        // Exclusive end: a row exactly at `to` is not in [from, to).
+        expect(repo.countPendingInWindow('g1', '2026-11-15T00:00:00.000Z', '2026-11-30T00:00:00.000Z')).toBe(0);
+        expect(repo.countPendingInWindow('g2', '2026-11-01T00:00:00.000Z', '2026-11-30T00:00:00.000Z')).toBe(1);
+        expect(repo.countPendingInWindow('g-empty', '2026-11-01T00:00:00.000Z', '2026-11-30T00:00:00.000Z')).toBe(0);
+    });
+
     it('getLeaderboard sorts by count desc and respects limit', () => {
         const promote = (inviter: string, n: number) => {
             for (let i = 0; i < n; i++) {
@@ -80,6 +143,34 @@ describe('TrackedJoinsRepository', () => {
         const board = repo.getLeaderboard('g1', 10, 'all');
         expect(board.map((r) => r.inviterId)).toEqual(['top', 'mid', 'low']);
         expect(board.map((r) => r.count)).toEqual([5, 3, 1]);
+    });
+
+    it('listLeaderboardBreakdown keeps validated/bonus split and includes bonus-only users', () => {
+        const db = createTestDb();
+        const joins = new TrackedJoinsRepository(db);
+        const bonus = new BonusInvitesRepository(db);
+        joins.upsertPending('g1', 'i1', 'alice', 'A');
+        joins.upsertPending('g1', 'i2', 'alice', 'A');
+        joins.upsertPending('g1', 'i3', 'bob', 'B');
+        const candidates = joins.findCandidatesForValidation(new Date().toISOString());
+        joins.bulkUpdateStatus(
+            candidates.map((c) => ({
+                id: c.id,
+                status: 'validated' as const,
+                validationTime: new Date().toISOString(),
+                leaveTime: null,
+            })),
+        );
+        bonus.adjust('g1', 'alice', 3);
+        bonus.adjust('g1', 'carol', 4); // bonus-only: no invite row
+        bonus.adjust('g1', 'dave', -2); // net <= 0: hidden
+
+        const rows = joins.listLeaderboardBreakdown('g1', 10);
+        expect(rows.map((r) => [r.inviterId, r.validated, r.bonus, r.count])).toEqual([
+            ['alice', 2, 3, 5],
+            ['carol', 0, 4, 4],
+            ['bob', 1, 0, 1],
+        ]);
     });
 
     it('getLeaderboard period:week excludes rows older than 7 days', () => {

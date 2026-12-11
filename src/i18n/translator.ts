@@ -100,7 +100,9 @@ export function t(
     let out = raw;
     for (const [name, value] of Object.entries(placeholders)) {
         const replacement = value === null || value === undefined ? '' : String(value);
-        out = out.replaceAll(`{${name}}`, replacement);
+        // Replacer function: a string replacement would interpret $$/$&/$` patterns
+        // contained in user-controlled values (guild names, usernames).
+        out = out.replaceAll(`{${name}}`, () => replacement);
     }
     return out;
 }

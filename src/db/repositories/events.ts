@@ -433,7 +433,7 @@ export class EventRepository {
             .query<EventRow, [number]>(
                 `SELECT DISTINCT e.* FROM Events e
                  JOIN EventAwards a ON a.eventId = e.id
-                 WHERE e.status = 'ended' AND a.status = 'pending'
+                 WHERE e.status = 'ended' AND a.status IN ('pending', 'failed')
                  ORDER BY e.endsAt, e.id LIMIT ?`,
             )
             .all(limit);

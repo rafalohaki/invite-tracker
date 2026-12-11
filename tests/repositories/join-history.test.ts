@@ -41,6 +41,22 @@ describe('JoinHistoryRepository', () => {
         expect(repo.getRecentRejoin('g1', 'u1', past)).toBeNull();
     });
 
+    it('getRecentRejoin skips unattributed rows so they cannot launder an attributed leave', () => {
+        repo.record('g1', 'u1', 'inv1', 'A');
+        repo.markLeft('g1', 'u1');
+        repo.record('g1', 'u1', null, null);
+        repo.markLeft('g1', 'u1');
+        const past = new Date(Date.now() - 60_000).toISOString();
+        expect(repo.getRecentRejoin('g1', 'u1', past)?.inviterId).toBe('inv1');
+    });
+
+    it('getRecentRejoin returns null when every left record in the window is unattributed', () => {
+        repo.record('g1', 'u1', null, null);
+        repo.markLeft('g1', 'u1');
+        const past = new Date(Date.now() - 60_000).toISOString();
+        expect(repo.getRecentRejoin('g1', 'u1', past)).toBeNull();
+    });
+
     it('flagAsRejoin sets flag and getFlaggedForUser returns flagged rows', () => {
         const idA = repo.record('g1', 'u1', 'inv1', 'A');
         const idB = repo.record('g1', 'u1', 'inv2', 'B');

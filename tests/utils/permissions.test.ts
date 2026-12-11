@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { type Guild, PermissionFlagsBits, type Role } from 'discord.js';
-import { canAssignRole } from '@/utils/permissions.ts';
+import { type Guild, PermissionFlagsBits, type Permissions, type Role } from 'discord.js';
+import { canAssignRole, hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 // Minimal stub builders. We deliberately avoid discord.js' real constructors —
 // they require a Client instance — and only provide the fields canAssignRole reads.
@@ -84,5 +84,35 @@ describe('canAssignRole', () => {
         const role = makeRoleStub({ id: 'r1', position: 5 });
         const result = canAssignRole(guild, role);
         expect(result.ok).toBe(true);
+    });
+});
+
+describe('hasManageGuildInteraction', () => {
+    function makePerms(hasManageGuild: boolean): Permissions {
+        return {
+            has(flag: bigint) {
+                return hasManageGuild && flag === PermissionFlagsBits.ManageGuild;
+            },
+        } as unknown as Permissions;
+    }
+
+    function makeInteraction(memberPermissions: Permissions | null | undefined) {
+        return { memberPermissions } as unknown as Parameters<typeof hasManageGuildInteraction>[0];
+    }
+
+    it('is true when the invoking member has ManageGuild', () => {
+        expect(hasManageGuildInteraction(makeInteraction(makePerms(true)))).toBe(true);
+    });
+
+    it('is false when memberPermissions is null (DM / undelivered member payload)', () => {
+        expect(hasManageGuildInteraction(makeInteraction(null))).toBe(false);
+    });
+
+    it('is false when memberPermissions is undefined', () => {
+        expect(hasManageGuildInteraction(makeInteraction(undefined))).toBe(false);
+    });
+
+    it('is false for members with other permissions only', () => {
+        expect(hasManageGuildInteraction(makeInteraction(makePerms(false)))).toBe(false);
     });
 });

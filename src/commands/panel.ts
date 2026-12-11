@@ -13,6 +13,7 @@ import { env } from '@/config/env.ts';
 import { t } from '@/i18n/translator.ts';
 import type { AppContext, Command } from '@/types/discord.ts';
 import { logError } from '@/utils/logger.ts';
+import { hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 export function buildPanelCommand(ctx: AppContext): Command {
     return {
@@ -27,6 +28,13 @@ export function buildPanelCommand(ctx: AppContext): Command {
             if (!guild) {
                 await interaction.reply({
                     content: t('general.error_guild_only'),
+                    flags: MessageFlags.Ephemeral,
+                });
+                return;
+            }
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.reply({
+                    content: t('check.error_permission_admin', {}, ctx.repos.guildConfig.getLocale(guild.id)),
                     flags: MessageFlags.Ephemeral,
                 });
                 return;

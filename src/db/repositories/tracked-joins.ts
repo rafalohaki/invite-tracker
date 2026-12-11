@@ -25,10 +25,12 @@ export class TrackedJoinsRepository {
     private readonly stmtFindCandidatesForGuild;
     private readonly stmtBulkUpdate;
     private readonly stmtCountByStatus;
+    private readonly stmtCountPendingInWindow;
     private readonly stmtLeaderboardAll;
     private readonly stmtLeaderboardSince;
     private readonly stmtLeaderboardAllPage;
     private readonly stmtLeaderboardSincePage;
+    private readonly stmtLeaderboardBreakdown;
     private readonly stmtDeleteAllInGuild;
 
     constructor(private readonly db: Database) {
@@ -57,7 +59,8 @@ export class TrackedJoinsRepository {
                  status               = excluded.status,
                  validationTimestamp  = NULL,
                  leaveTimestamp       = NULL,
-                 updatedAt            = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+                 updatedAt            = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE TrackedJoins.status = 'pending'`,
         );
         this.stmtMarkLeftEarly = db.prepare<unknown, [string, string]>(
             `UPDATE TrackedJoins
@@ -80,6 +83,10 @@ export class TrackedJoinsRepository {
         );
         this.stmtCountByStatus = db.query<{ count: number }, [string, string, JoinStatus]>(
             'SELECT COUNT(*) as count FROM TrackedJoins WHERE guildId = ? AND inviterId = ? AND status = ?',
+        );
+        this.stmtCountPendingInWindow = db.query<{ count: number }, [string, string, string]>(
+            `SELECT COUNT(*) as count FROM TrackedJoins
+             WHERE guildId = ? AND status = 'pending' AND joinTimestamp >= ? AND joinTimestamp < ?`,
         );
         // 'all' leaderboards merge validated joins with admin-granted bonus invites
         // (UNION ALL + outer SUM). Users whose net total is <= 0 are hidden.
@@ -131,6 +138,29 @@ export class TrackedJoinsRepository {
              GROUP BY inviterId
              ORDER BY count DESC, inviterId ASC
              LIMIT ? OFFSET ?`,
+        );
+        this.stmtLeaderboardBreakdown = db.query<
+            { inviterId: string; validated: number; bonus: number; count: number },
+            [string, string, number]
+        >(
+            `SELECT userId as inviterId,
+                    SUM(validated) as validated,
+                    SUM(bonus) as bonus,
+                    SUM(validated + bonus) as count
+             FROM (
+                 SELECT inviterId as userId, COUNT(*) as validated, 0 as bonus
+                 FROM TrackedJoins
+                 WHERE guildId = ? AND status = 'validated'
+                 GROUP BY inviterId
+                 UNION ALL
+                 SELECT userId, 0 as validated, amount as bonus
+                 FROM BonusInvites
+                 WHERE guildId = ? AND amount <> 0
+             )
+             GROUP BY userId
+             HAVING SUM(validated + bonus) > 0
+             ORDER BY count DESC, inviterId ASC
+             LIMIT ?`,
         );
         this.stmtDeleteAllInGuild = db.prepare<unknown, [string]>('DELETE FROM TrackedJoins WHERE guildId = ?');
     }
@@ -208,6 +238,14 @@ export class TrackedJoinsRepository {
     }
 
     /**
+     * Pending joins whose joinTimestamp falls in [fromIso, toIso) — the same window the
+     * event leaderboard ranks over. Non-zero means the ranking is not final yet.
+     */
+    countPendingInWindow(guildId: string, fromIso: string, toIso: string): number {
+        return this.stmtCountPendingInWindow.get(guildId, fromIso, toIso)?.count ?? 0;
+    }
+
+    /**
      * Top-N inviters in a guild, restricted to a time window.
      * `all` ignores joinTimestamp and includes bonus invites; `week`/`month` use a
      * rolling window from now() and count validated joins only.
@@ -219,6 +257,18 @@ export class TrackedJoinsRepository {
         const days = PERIOD_TO_DAYS[period];
         const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
         return this.stmtLeaderboardSince.all(guildId, cutoff, limit);
+    }
+
+    /**
+     * All-time leaderboard with the validated/bonus breakdown (CSV exports).
+     * Same membership and ordering as `getLeaderboard(guildId, limit, 'all')`,
+     * without one query per row.
+     */
+    listLeaderboardBreakdown(
+        guildId: string,
+        limit: number,
+    ): Array<LeaderboardEntryRow & { validated: number; bonus: number }> {
+        return this.stmtLeaderboardBreakdown.all(guildId, guildId, limit);
     }
 
     /** Paginated leaderboard. Callers pass `limit+1` to peek for hasMore without a separate count query. */

@@ -34,12 +34,17 @@ const PERIOD_LABEL: Record<LeaderboardPeriod, string> = {
  *
  * Strategy: query LIMIT+1 rows to peek whether there's a next page — no separate
  * COUNT(DISTINCT inviterId) query.
+ *
+ * `ownerId` is required and explicit: pass the invoking user's id for `/leaderboard`
+ * (only they may paginate), or `''` for public boards (persistent ranking channel)
+ * whose buttons anyone may click.
  */
 export async function renderLeaderboardPage(
     ctx: AppContext,
     guild: Guild,
     page: number,
     period: LeaderboardPeriod,
+    ownerId: string,
 ): Promise<{
     components: [ContainerBuilder] | [ContainerBuilder, ActionRowBuilder<ButtonBuilder>];
     rowsOnPage: number;
@@ -96,7 +101,7 @@ export async function renderLeaderboardPage(
     if (pageRows.length === 0) {
         return { components: [container], rowsOnPage: 0 };
     }
-    const row = buildLeaderboardRow(page, hasMore, period);
+    const row = buildLeaderboardRow(page, hasMore, period, ownerId);
     return { components: [container, row], rowsOnPage: pageRows.length };
 }
 
@@ -134,7 +139,13 @@ export function buildLeaderboardCommand(ctx: AppContext): Command {
             await interaction.deferReply();
 
             try {
-                const { components, rowsOnPage } = await renderLeaderboardPage(ctx, guild, 0, period);
+                const { components, rowsOnPage } = await renderLeaderboardPage(
+                    ctx,
+                    guild,
+                    0,
+                    period,
+                    interaction.user.id,
+                );
                 await interaction.editReply({ components, flags: MessageFlags.IsComponentsV2 });
                 logInfo(`${logPrefix} Served leaderboard (period=${period}, page=0, rows=${rowsOnPage}).`);
             } catch (err) {

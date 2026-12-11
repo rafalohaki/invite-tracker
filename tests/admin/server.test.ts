@@ -1,12 +1,25 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import type { AdminApp } from '@/admin/server.ts';
 import { createAdminApp } from '@/admin/server.ts';
 import { createTestDb } from '../helpers/in-memory-db.ts';
 
+async function login(app: AdminApp, token = 'secret'): Promise<string> {
+    const response = await app.fetch(
+        new Request('http://localhost/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: 'token=' + encodeURIComponent(token),
+        }),
+    );
+    const cookie = response.headers.get('set-cookie') ?? '';
+    return cookie.split(';')[0] ?? '';
+}
+
 describe('admin panel API', () => {
-    let app: ReturnType<typeof createAdminApp>;
+    let app: AdminApp;
 
     beforeEach(() => {
-        app = createAdminApp(createTestDb());
+        app = createAdminApp(createTestDb(), { allowInsecure: true });
     });
 
     test('health does not require auth when no token is configured', async () => {
@@ -44,12 +57,31 @@ describe('admin panel API', () => {
         );
         expect(login.status).toBe(302);
         const cookie = login.headers.get('set-cookie') ?? '';
-        expect(cookie).toContain('admin_session=secret');
+        expect(cookie).toMatch(/admin_session=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+        expect(cookie).not.toContain('admin_session=secret');
 
         const api = await protectedApp.fetch(
-            new Request('http://localhost/api/settings', { headers: { cookie: 'admin_session=secret' } }),
+            new Request('http://localhost/api/settings', { headers: { cookie: cookie.split(';')[0] ?? '' } }),
         );
         expect(api.status).toBe(200);
+    });
+
+    test('rejects the raw admin token as a session cookie', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const forged = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', { headers: { cookie: 'admin_session=secret' } }),
+        );
+        expect(forged.status).toBe(401);
+
+        const bearer = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', { headers: { authorization: 'Bearer secret' } }),
+        );
+        expect(bearer.status).toBe(200);
+    });
+
+    test('requires a token unless allowInsecure is explicit', () => {
+        expect(() => createAdminApp(createTestDb())).toThrow();
+        expect(() => createAdminApp(createTestDb(), { allowInsecure: true })).not.toThrow();
     });
 
     test('rejects wrong login password', async () => {
@@ -334,10 +366,32 @@ describe('admin panel API', () => {
         }
     });
 
-    test('logout clears session cookie', async () => {
-        const res = await app.fetch(new Request('http://localhost/logout', { method: 'POST' }));
+    test('logout clears the cookie and invalidates the session', async () => {
+        const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const cookieHeader = await login(protectedApp);
+        const before = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', { headers: { cookie: cookieHeader } }),
+        );
+        expect(before.status).toBe(200);
+
+        const crossOrigin = await protectedApp.fetch(
+            new Request('http://localhost/logout', {
+                method: 'POST',
+                headers: { cookie: cookieHeader, origin: 'https://evil.example' },
+            }),
+        );
+        expect(crossOrigin.status).toBe(403);
+
+        const res = await protectedApp.fetch(
+            new Request('http://localhost/logout', { method: 'POST', headers: { cookie: cookieHeader } }),
+        );
         expect(res.status).toBe(302);
         expect(res.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+
+        const after = await protectedApp.fetch(
+            new Request('http://localhost/api/settings', { headers: { cookie: cookieHeader } }),
+        );
+        expect(after.status).toBe(401);
     });
 
     test('bearer brute force is rate limited', async () => {
@@ -400,12 +454,13 @@ describe('admin panel API', () => {
 
     test('CSRF origin and content-type guard', async () => {
         const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
+        const cookieHeader = await login(protectedApp);
         const body = JSON.stringify({ key: 'LOG_LEVEL', value: 'INFO' });
         const evil = await protectedApp.fetch(
             new Request('http://localhost/api/settings', {
                 method: 'PUT',
                 headers: {
-                    cookie: 'admin_session=secret',
+                    cookie: cookieHeader,
                     origin: 'https://evil.example',
                     'content-type': 'application/json',
                 },
@@ -418,7 +473,7 @@ describe('admin panel API', () => {
             new Request('http://localhost/api/settings', {
                 method: 'PUT',
                 headers: {
-                    cookie: 'admin_session=secret',
+                    cookie: cookieHeader,
                     origin: 'https://localhost',
                     'content-type': 'application/json',
                 },
@@ -430,7 +485,7 @@ describe('admin panel API', () => {
         const textPlain = await protectedApp.fetch(
             new Request('http://localhost/api/settings', {
                 method: 'PUT',
-                headers: { cookie: 'admin_session=secret', 'content-type': 'text/plain' },
+                headers: { cookie: cookieHeader, 'content-type': 'text/plain' },
                 body,
             }),
         );
@@ -439,7 +494,7 @@ describe('admin panel API', () => {
 
     test('health reports DB failure', async () => {
         const db = createTestDb();
-        const healthApp = createAdminApp(db);
+        const healthApp = createAdminApp(db, { allowInsecure: true });
         db.close();
         const res = await healthApp.fetch(new Request('http://localhost/api/health'));
         expect(res.status).toBe(503);
@@ -497,6 +552,74 @@ describe('admin panel API', () => {
         expect(data.config.locale).toBe('pl');
     });
 
+    test('warns when the ranking channel cannot be updated without a client', async () => {
+        const res = await app.fetch(
+            new Request('http://localhost/api/guilds/123456789012345678', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ ranking_channel_id: '123456789012345680' }),
+            }),
+        );
+        expect(res.status).toBe(200);
+        const data = (await res.json()) as { config: { ranking_channel_id: string | null }; rankingWarning?: string };
+        expect(data.config.ranking_channel_id).toBe('123456789012345680');
+        expect(data.rankingWarning).toContain('Bot nie jest podłączony');
+    });
+
+    test('CSV leaderboard includes bonus-only users, hides non-positive totals and orders by total', async () => {
+        const db = createTestDb();
+        const g = '123456789012345678';
+        const [bonusOnly, best, tie] = ['111111111111111111', '222222222222222222', '333333333333333333'];
+        const hidden = '444444444444444444';
+        const join = db.prepare(
+            'INSERT INTO TrackedJoins (guildId, inviteeId, inviterId, inviteCodeUsed, status) VALUES (?, ?, ?, ?, ?)',
+        );
+        join.run(g, '911111111111111111', best, 'best', 'validated');
+        join.run(g, '922222222222222222', best, 'best', 'validated');
+        join.run(g, '933333333333333333', tie, 'tie', 'validated');
+        join.run(g, '944444444444444444', hidden, 'hidden', 'validated');
+        db.prepare('INSERT INTO BonusInvites (guildId, userId, amount) VALUES (?, ?, ?)').run(g, bonusOnly, 5);
+        db.prepare('INSERT INTO BonusInvites (guildId, userId, amount) VALUES (?, ?, ?)').run(g, tie, 1);
+        db.prepare('INSERT INTO BonusInvites (guildId, userId, amount) VALUES (?, ?, ?)').run(g, hidden, -2);
+        const code = db.prepare('INSERT INTO UserInvites (userId, guildId, inviteCode) VALUES (?, ?, ?)');
+        code.run(best, g, 'best');
+        code.run(tie, g, 'tie');
+        code.run(hidden, g, 'hidden');
+
+        const csvApp = createAdminApp(db, { allowInsecure: true });
+        const res = await csvApp.fetch(new Request(`http://localhost/api/guilds/${g}/export?type=leaderboard`));
+        expect(res.status).toBe(200);
+        const lines = (await res.text())
+            .trim()
+            .split('\n')
+            .map((line) => line.trim());
+
+        expect(lines[0]).toBe('rank,userId,inviteCode,joins,validated,bonus,total');
+        expect(lines[1]).toStartWith(`1,${bonusOnly},,0,0,5,5`);
+        expect(lines[2]).toStartWith(`2,${best},best,2,2,0,2`);
+        expect(lines[3]).toStartWith(`3,${tie},tie,1,1,1,2`);
+        expect(lines.join('\n')).not.toContain(hidden);
+    });
+
+    test('CSV joins order ties by id descending', async () => {
+        const db = createTestDb();
+        const g = '123456789012345678';
+        const insert = db.prepare(
+            'INSERT INTO TrackedJoins (guildId, inviteeId, inviterId, inviteCodeUsed, joinTimestamp, status) VALUES (?, ?, ?, ?, ?, ?)',
+        );
+        insert.run(g, '911111111111111111', '311111111111111111', 'a', '2026-01-01T00:00:00.000Z', 'pending');
+        insert.run(g, '922222222222222222', '311111111111111111', 'a', '2026-01-01T00:00:00.000Z', 'pending');
+
+        const csvApp = createAdminApp(db, { allowInsecure: true });
+        const res = await csvApp.fetch(new Request(`http://localhost/api/guilds/${g}/export?type=joins`));
+        const lines = (await res.text())
+            .trim()
+            .split('\n')
+            .map((line) => line.trim());
+        expect(lines[1]).toStartWith('922222222222222222');
+        expect(lines[2]).toStartWith('911111111111111111');
+    });
+
     test('serves Bootstrap JS bundle', async () => {
         const res = await app.fetch(new Request('http://localhost/assets/bootstrap.bundle.min.js'));
         expect(res.status).toBe(200);
@@ -506,7 +629,7 @@ describe('admin panel API', () => {
     test('settings page exposes known key picker', async () => {
         const protectedApp = createAdminApp(createTestDb(), { token: 'secret' });
         const res = await protectedApp.fetch(
-            new Request('http://localhost/', { headers: { cookie: 'admin_session=secret' } }),
+            new Request('http://localhost/', { headers: { authorization: 'Bearer secret' } }),
         );
         const html = await res.text();
         expect(res.status).toBe(200);
@@ -517,10 +640,16 @@ describe('admin panel API', () => {
         expect(html).toContain('id="eventDialog"');
         expect(html).toContain('id="eventForm"');
         expect(html).toContain('id="eventsList"');
+        expect(html).toContain('id="seriesList"');
         expect(html).toContain('id="toastContainer"');
         expect(html).toContain('id="themeToggle"');
         expect(html).toContain('id="sectionNav"');
         expect(html).toContain('id="currentGuildBannerValue"');
+        expect(html).toContain('0 = natychmiastowa walidacja');
+        expect(html).toContain('0 = wyłączony');
+        expect(html).toContain('zastosuje się po restarcie bota');
+        expect(html).toContain('const SNOWFLAKE = /^\\d{17,20}$/;');
+        expect(html).not.toContain('const SNOWFLAKE = /^d{17,20}$/;');
     });
 
     test('creates, reads, partially updates and deletes guild config', async () => {

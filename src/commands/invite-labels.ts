@@ -9,11 +9,12 @@ import {
     SlashCommandBuilder,
 } from 'discord.js';
 import { EMBED_COLORS } from '@/config/constants.ts';
+import { t } from '@/i18n/translator.ts';
 import type { AppContext, Command } from '@/types/discord.ts';
 import { isUnknownInvite } from '@/utils/discord-errors.ts';
 import { getErrorMessage } from '@/utils/errors.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
-import { canAssignRole } from '@/utils/permissions.ts';
+import { canAssignRole, hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 const MAX_LABEL_LENGTH = 50;
 /** CV2 messages allow at most 40 components total — cap list entries with headroom. */
@@ -72,6 +73,13 @@ export function buildInviteLabelsCommand(ctx: AppContext): Command {
             if (!guild) {
                 await interaction.reply({
                     content: 'This command can only be used in a server.',
+                    flags: MessageFlags.Ephemeral,
+                });
+                return;
+            }
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.reply({
+                    content: t('check.error_permission_admin', {}, ctx.repos.guildConfig.getLocale(guild.id)),
                     flags: MessageFlags.Ephemeral,
                 });
                 return;

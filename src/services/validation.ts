@@ -110,13 +110,22 @@ export function startValidationScheduler(client: AppClient, ctx: AppContext): Va
     const intervalMs = env.VALIDATION_CHECK_INTERVAL_MINUTES * 60 * 1000;
     logInfo(`[ValidationTask] Scheduler armed: every ${env.VALIDATION_CHECK_INTERVAL_MINUTES} min.`);
 
-    const initialTimeout = setTimeout(() => {
-        runValidation(client, ctx).catch((err) => logError('[ValidationTask] Initial pass failed:', err));
-    }, INITIAL_VALIDATION_DELAY_MS);
+    let inFlight: Promise<void> | null = null;
 
-    const interval = setInterval(() => {
-        runValidation(client, ctx).catch((err) => logError('[ValidationTask] Periodic pass failed:', err));
-    }, intervalMs);
+    // Skip a tick while the previous pass is still running: overlapping passes would
+    // fetch/validate the same pending rows twice and double-grant role rewards.
+    const tick = (): void => {
+        if (inFlight) return;
+        inFlight = runValidation(client, ctx)
+            .then(() => undefined)
+            .catch((err) => logError('[ValidationTask] Scheduled pass failed:', err))
+            .finally(() => {
+                inFlight = null;
+            });
+    };
+
+    const initialTimeout = setTimeout(tick, INITIAL_VALIDATION_DELAY_MS);
+    const interval = setInterval(tick, intervalMs);
 
     return {
         cancel() {

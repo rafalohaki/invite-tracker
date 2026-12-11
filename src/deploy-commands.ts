@@ -50,15 +50,32 @@ async function main() {
         }
 
         // Guild-scoped copies update immediately; global stays for future guilds.
+        // Each scope is attempted independently: one guild failing must not abort
+        // the remaining guilds or the global overwrite.
         const guilds = (await rest.get(Routes.userGuilds())) as Array<{ id: string; name?: string }>;
+        const failedScopes: string[] = [];
         for (const guild of guilds) {
             const route = Routes.applicationGuildCommands(env.CLIENT_ID, guild.id);
-            const result = (await rest.put(route, { body: payload })) as unknown[];
-            logInfo(`[Deploy] Guild ${guild.id} acknowledged ${result.length} commands.`);
+            try {
+                const result = (await rest.put(route, { body: payload })) as unknown[];
+                logInfo(`[Deploy] Guild ${guild.id} acknowledged ${result.length} commands.`);
+            } catch (err) {
+                failedScopes.push(guild.id);
+                logError(`[Deploy] Guild ${guild.id} (${guild.name ?? 'unknown'}) failed to deploy:`, err);
+            }
         }
         logInfo(`[Deploy] Refreshing ${payload.length} commands (GLOBAL)…`);
-        const result = (await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: payload })) as unknown[];
-        logInfo(`[Deploy] Discord acknowledged ${result.length} commands (GLOBAL).`);
+        try {
+            const result = (await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: payload })) as unknown[];
+            logInfo(`[Deploy] Discord acknowledged ${result.length} commands (GLOBAL).`);
+        } catch (err) {
+            failedScopes.push('GLOBAL');
+            logError('[Deploy] Global deploy failed:', err);
+        }
+        if (failedScopes.length > 0) {
+            logError(`[Deploy] ${failedScopes.length} scope(s) failed: ${failedScopes.join(', ')}`);
+            process.exitCode = 1;
+        }
     } catch (err) {
         logError('[Deploy] Failed to deploy commands:', err);
         process.exitCode = 1;

@@ -21,14 +21,19 @@ export function registerGuildDelete(client: AppClient, ctx: AppContext): void {
                 return;
             }
             logInfo(`[GuildDelete][Guild:${guildId}] cleaning up DB rows…`);
-            ctx.repos.trackedJoins.deleteAllInGuild(guildId);
-            ctx.repos.userInvites.deleteAllInGuild(guildId);
-            ctx.repos.joinHistory.deleteAllInGuild(guildId);
-            ctx.repos.roleRewards.deleteAllInGuild(guildId);
-            ctx.repos.bonusInvites.deleteAllInGuild(guildId);
-            ctx.repos.inviteLabels.deleteAllInGuild(guildId);
-            ctx.repos.guildConfig.deleteForGuild(guildId);
-            ctx.repos.events.deleteAllInGuild(guildId);
+            // One transaction for every table: a mid-way failure must not leave a guild
+            // half-deleted (e.g. joins gone, history kept). bun:sqlite nests the repos'
+            // own transactions as savepoints, so events.deleteAllInGuild stays atomic too.
+            ctx.db.transaction(() => {
+                ctx.repos.trackedJoins.deleteAllInGuild(guildId);
+                ctx.repos.userInvites.deleteAllInGuild(guildId);
+                ctx.repos.joinHistory.deleteAllInGuild(guildId);
+                ctx.repos.roleRewards.deleteAllInGuild(guildId);
+                ctx.repos.bonusInvites.deleteAllInGuild(guildId);
+                ctx.repos.inviteLabels.deleteAllInGuild(guildId);
+                ctx.repos.guildConfig.deleteForGuild(guildId);
+                ctx.repos.events.deleteAllInGuild(guildId);
+            })();
         } catch (err) {
             logError(`[GuildDelete][Guild:${guildId ?? 'unknown'}] cleanup failed:`, err);
         }

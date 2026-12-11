@@ -1,7 +1,16 @@
-import { type Guild, PermissionFlagsBits, type Role } from 'discord.js';
+import { type Guild, type Interaction, PermissionFlagsBits, type Role } from 'discord.js';
 
 export function hasManageGuild(guild: Guild): boolean {
     return guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild) ?? false;
+}
+
+/**
+ * Runtime gate for admin-only commands. `setDefaultMemberPermissions` is only a UI hint —
+ * Discord still delivers the interaction to users who lack the permission (e.g. when the
+ * command's overrides or the guild's integration settings change after deployment).
+ */
+export function hasManageGuildInteraction(interaction: Pick<Interaction, 'memberPermissions'>): boolean {
+    return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
 }
 
 export type AssignRoleResult =

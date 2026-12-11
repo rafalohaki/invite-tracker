@@ -12,6 +12,7 @@ describe('ranking channel', () => {
     let sent: number;
     let edited: number;
     let messageExists: boolean;
+    let sentPayload: { components: unknown[] } | null;
 
     function client(): AppClient {
         const message = {
@@ -21,9 +22,10 @@ describe('ranking channel', () => {
         };
         const channel = {
             isTextBased: () => true,
-            send: async () => {
+            send: async (payload: { components: unknown[] }) => {
                 sent++;
                 messageExists = true;
+                sentPayload = payload;
                 return { id: 'm1' };
             },
             messages: {
@@ -43,6 +45,17 @@ describe('ranking channel', () => {
         sent = 0;
         edited = 0;
         messageExists = false;
+        sentPayload = null;
+    });
+
+    test('renders public pagination buttons (empty owner) so anyone can paginate', async () => {
+        ctx.repos.trackedJoins.upsertWithStatus(G, 'joiner1', 'inviter1', 'CODE1', 'validated');
+
+        expect(await updateGuildRanking(client(), ctx, G, CHANNEL, null)).toBe(true);
+
+        const row = sentPayload?.components[1] as { toJSON: () => { components: Array<{ custom_id?: string }> } };
+        expect(row?.toJSON().components[0]?.custom_id).toBe('lb:prev:0:all:');
+        expect(row?.toJSON().components[1]?.custom_id).toBe('lb:next:0:all:');
     });
 
     test('creates the ranking message once and edits it afterwards', async () => {

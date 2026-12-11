@@ -6,10 +6,12 @@ import {
     PermissionFlagsBits,
     SlashCommandBuilder,
 } from 'discord.js';
+import { t } from '@/i18n/translator.ts';
 import { assignEligibleRoles } from '@/services/role-rewards.ts';
 import type { AppContext, Command } from '@/types/discord.ts';
 import { getErrorMessage } from '@/utils/errors.ts';
 import { logError, logInfo } from '@/utils/logger.ts';
+import { hasManageGuildInteraction } from '@/utils/permissions.ts';
 
 const MAX_ADJUST = 10_000;
 
@@ -62,6 +64,13 @@ export function buildBonusCommand(ctx: AppContext): Command {
             if (!guild) {
                 await interaction.reply({
                     content: 'This command can only be used in a server.',
+                    flags: MessageFlags.Ephemeral,
+                });
+                return;
+            }
+            if (!hasManageGuildInteraction(interaction)) {
+                await interaction.reply({
+                    content: t('check.error_permission_admin', {}, ctx.repos.guildConfig.getLocale(guild.id)),
                     flags: MessageFlags.Ephemeral,
                 });
                 return;

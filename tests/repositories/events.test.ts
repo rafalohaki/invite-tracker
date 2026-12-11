@@ -145,6 +145,26 @@ describe('EventRepository', () => {
         ).toBe(2);
     });
 
+    test('listEventsWithPendingAwards includes events whose only award failed', () => {
+        const event = repo.createEvent(G1, {
+            name: 'Retry',
+            type: 'contest',
+            startsAt: '2026-12-01T00:00:00.000Z',
+            endsAt: '2026-12-02T00:00:00.000Z',
+            topN: 1,
+            rewardBonusInvites: 2,
+        });
+        const award = repo.ensureAward(G1, event.id, 'u1', 'bonus', null, 2);
+        repo.markAwardFailed(G1, award.id, 'transient');
+        repo.startEvent(G1, event.id, '2026-12-01T00:00:00.000Z');
+        repo.endEvent(G1, event.id, '2026-12-02T00:00:00.000Z');
+
+        expect(repo.listEventsWithPendingAwards().map((e) => e.id)).toEqual([event.id]);
+
+        repo.grantBonusAward(G1, award.id);
+        expect(repo.listEventsWithPendingAwards()).toEqual([]);
+    });
+
     test('cancelling immediately after start does not violate the end-time check', () => {
         const event = repo.createEvent(G1, {
             name: 'Immediate',

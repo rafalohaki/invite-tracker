@@ -27,7 +27,8 @@ export async function updateGuildRanking(
 
     let components: Awaited<ReturnType<typeof renderLeaderboardPage>>['components'];
     try {
-        ({ components } = await renderLeaderboardPage(ctx, guild, 0, 'all'));
+        // Public board: ownerId '' so anyone in the channel can paginate.
+        ({ components } = await renderLeaderboardPage(ctx, guild, 0, 'all', ''));
     } catch (err) {
         logWarn(`[Ranking] Failed to render leaderboard for ${guildId}:`, err);
         return false;
