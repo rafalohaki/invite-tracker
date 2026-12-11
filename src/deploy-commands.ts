@@ -3,7 +3,10 @@
  * Run as: `bun src/deploy-commands.ts`
  *
  * If TEST_GUILD_ID is set, deploys to that guild (near-instant updates for dev).
- * Otherwise deploys globally (may take up to 1h to propagate).
+ * Otherwise deploys to every guild the bot is in and clears global registrations:
+ * all commands are guild-only (Guild context + GuildInstall), so global copies
+ * would only duplicate the guild ones in clients. New guilds get their commands
+ * from the GuildCreate handler at runtime.
  */
 import { REST, Routes } from 'discord.js';
 import { buildCommands } from '@/commands/index.ts';
@@ -64,13 +67,15 @@ async function main() {
                 logError(`[Deploy] Guild ${guild.id} (${guild.name ?? 'unknown'}) failed to deploy:`, err);
             }
         }
-        logInfo(`[Deploy] Refreshing ${payload.length} commands (GLOBAL)…`);
+        // Clear any global registrations: guild-scoped copies above are the only
+        // ones clients should see (having both duplicates every command in-client).
+        logInfo('[Deploy] Clearing GLOBAL command registrations…');
         try {
-            const result = (await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: payload })) as unknown[];
-            logInfo(`[Deploy] Discord acknowledged ${result.length} commands (GLOBAL).`);
+            await rest.put(Routes.applicationCommands(env.CLIENT_ID), { body: [] });
+            logInfo('[Deploy] GLOBAL commands cleared.');
         } catch (err) {
             failedScopes.push('GLOBAL');
-            logError('[Deploy] Global deploy failed:', err);
+            logError('[Deploy] Clearing global commands failed:', err);
         }
         if (failedScopes.length > 0) {
             logError(`[Deploy] ${failedScopes.length} scope(s) failed: ${failedScopes.join(', ')}`);

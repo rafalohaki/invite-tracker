@@ -17,7 +17,7 @@ export function registerEvents(client: AppClient, ctx: AppContext): ReadyHandles
     };
     registerReady(client, ctx, handles);
     registerInteractionCreate(client, ctx);
-    registerGuildCreate(client);
+    registerGuildCreate(client, ctx);
     registerGuildDelete(client, ctx);
     registerGuildMemberAdd(client, ctx);
     registerGuildMemberRemove(client, ctx);
